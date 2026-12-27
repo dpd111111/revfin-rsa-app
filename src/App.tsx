@@ -49,7 +49,7 @@ function resolveRouteFromLocation(): AppRoute {
   const hash = window.location.hash.toLowerCase().replace(/^#/, '').replace(/\/+$/, '');
   const target = hash || path;
 
-  if (target === '/rider' || target.startsWith('/rider/')) return 'rider';
+  if (target.endsWith('/rider') || target.endsWith('/rider/')) return 'rider';
   if (target === '/field' || target.startsWith('/field/')) return 'field';
   if (target === '/tech' || target.startsWith('/tech/')) return 'tech';
   return 'ops';
