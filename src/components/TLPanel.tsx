@@ -20,6 +20,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { AppDataset, GpsLocation, RouteZone, RSATicket, TeamLead } from '../types';
+import { verifyPasswordHash } from '../utils/crypto';
 import { WhatsAppDispatchPanel } from './WhatsAppDispatchPanel';
 import { GpsLocationCapture } from './GpsLocationCapture';
 import { AccordionPanel, TicketAccordionCard } from './AccordionPanel';
@@ -101,7 +102,9 @@ export const TLPanel: React.FC<TLPanelProps> = ({
 
   const currentTl = dataset.teamLeads.find((tl) => tl.id === loggedInTlId);
 
-  const handleTlLoginSubmit = (e: React.FormEvent) => {
+  const [verifyingAuth, setVerifyingAuth] = useState(false);
+
+  const handleTlLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     const cleaned = identifierInput.trim();
@@ -119,7 +122,16 @@ export const TLPanel: React.FC<TLPanelProps> = ({
       return;
     }
 
-    if (passwordInput !== matchedTl.password) {
+    setVerifyingAuth(true);
+    const ok = await verifyPasswordHash(
+      passwordInput,
+      matchedTl.passwordHash,
+      matchedTl.passwordSalt,
+      matchedTl.password
+    );
+    setVerifyingAuth(false);
+
+    if (!ok) {
       setAuthError('Invalid password. Please check your credentials and try again.');
       return;
     }
@@ -148,7 +160,7 @@ export const TLPanel: React.FC<TLPanelProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleTlLoginSubmit} className="space-y-4">
+          <form onSubmit={(e) => void handleTlLoginSubmit(e)} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 TL ID or Registered 10-Digit Mobile
@@ -198,9 +210,10 @@ export const TLPanel: React.FC<TLPanelProps> = ({
 
             <button
               type="submit"
-              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition-colors"
+              disabled={verifyingAuth}
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-semibold text-sm transition-colors"
             >
-              Sign In as Team Lead
+              {verifyingAuth ? 'Verifying...' : 'Sign In as Team Lead'}
             </button>
           </form>
         </div>

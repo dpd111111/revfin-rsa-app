@@ -19,8 +19,22 @@ service cloud.firestore {
     }
 
     function isOwner() {
-      return isVerifiedUser()
-        && request.auth.token.email.lower() == 'navovianext@gmail.com';
+      return isVerifiedUser() && (
+        (
+          exists(/databases/$(database)/documents/systemConfig/ownership)
+            && get(/databases/$(database)/documents/systemConfig/ownership).data.primaryOwnerEmail == request.auth.token.email.lower()
+        )
+        ||
+        (
+          !exists(/databases/$(database)/documents/systemConfig/ownership)
+            && request.auth.token.email.lower() == 'navovianext@gmail.com'
+        )
+      );
+    }
+
+    function isAuthorizedOps() {
+      return isOwner()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/authorizedEmails/$(request.auth.uid)));
     }
 
     function isValidId(id) {
@@ -35,6 +49,10 @@ service cloud.firestore {
         && id.size() >= 4
         && id.size() <= 32
         && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(s) {
+      return s is string && s.size() == 10 && s.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function incoming() {
@@ -67,7 +85,7 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // Validation Blueprint: InviteCode (ACTIVE has zero PII; USED has redeemer fields)
+    // Validation Blueprint: InviteCode
     function isValidInviteCode(data, codeId) {
       return data.code is string
         && data.code == codeId
@@ -115,11 +133,186 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: OwnershipConfig
+    function isValidOwnershipConfig(data) {
+      return data.keys().hasAll(['primaryOwnerEmail', 'previousOwnerEmail', 'transferredByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['primaryOwnerEmail', 'previousOwnerEmail', 'transferredByUid', 'createdAt', 'updatedAt'])
+        && data.primaryOwnerEmail is string
+        && data.primaryOwnerEmail.size() >= 5
+        && data.primaryOwnerEmail.size() <= 254
+        && data.primaryOwnerEmail == data.primaryOwnerEmail.lower()
+        && data.primaryOwnerEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.previousOwnerEmail is string
+        && data.previousOwnerEmail.size() <= 254
+        && data.previousOwnerEmail == data.previousOwnerEmail.lower()
+        && data.transferredByUid is string
+        && data.transferredByUid.size() >= 1
+        && data.transferredByUid.size() <= 128
+        && data.transferredByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: MasterTool
+    function isValidMasterTool(data, toolId) {
+      return data.keys().hasAll(['id', 'name', 'category', 'addedBy', 'addedByRole', 'active', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'category', 'addedBy', 'addedByRole', 'active', 'createdAt'])
+        && data.id == toolId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category.size() <= 60
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 120
+        && data.addedByRole in ['TECHNICIAN', 'FIELD_MANAGER', 'OPS_MANAGER', 'SYSTEM']
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: MasterPart
+    function isValidMasterPart(data, partId) {
+      return data.keys().hasAll(['id', 'name', 'category', 'addedBy', 'addedByRole', 'active', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'category', 'addedBy', 'addedByRole', 'active', 'createdAt'])
+        && data.id == partId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category.size() <= 60
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 120
+        && data.addedByRole in ['FIELD_MANAGER', 'OPS_MANAGER', 'SYSTEM']
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: TeamMember (strictly forbids plaintext password field)
+    function isValidTeamMember(data, memberId) {
+      return data.keys().hasAll(['id', 'role', 'name', 'mobile', 'zone', 'requireFirstTimeSetup', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'role', 'name', 'mobile', 'zone', 'passwordHash', 'passwordSalt', 'requireFirstTimeSetup', 'ratingAvg', 'ratingCount', 'distanceKm', 'createdAt', 'updatedAt'])
+        && data.id == memberId
+        && data.role in ['TECHNICIAN', 'FIELD_MANAGER', 'TEAM_LEAD']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.mobile is string && data.mobile.size() == 10 && data.mobile.matches('^[0-9]{10}$')
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 80
+        && data.requireFirstTimeSetup is bool
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64))
+        && (!('ratingAvg' in data) || data.ratingAvg is number)
+        && (!('ratingCount' in data) || data.ratingCount is number)
+        && (!('distanceKm' in data) || data.distanceKm is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Ticket
+    function isValidTicketDoc(data, ticketId) {
+      return data.keys().hasAll(['id', 'shiftDate', 'status', 'riderMobile', 'riderName', 'zone', 'repairChargeAmount', 'partsUsed', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'shiftDate', 'status', 'riderMobile', 'riderName', 'bikeId', 'batterySerialId', 'zone', 'issueSummary', 'googleMapsUrl', 'assignedTechId', 'assignedTechName', 'repairChargeAmount', 'partsUsed', 'updatedAt'])
+        && data.id == ticketId
+        && isValidDateStr(data.shiftDate)
+        && data.status is string && data.status.size() >= 1 && data.status.size() <= 60
+        && data.riderMobile is string && data.riderMobile.size() <= 20
+        && data.riderName is string && data.riderName.size() <= 120
+        && data.zone is string && data.zone.size() <= 80
+        && (!('bikeId' in data) || (data.bikeId is string && data.bikeId.size() <= 60))
+        && (!('batterySerialId' in data) || (data.batterySerialId is string && data.batterySerialId.size() <= 60))
+        && (!('issueSummary' in data) || (data.issueSummary is string && data.issueSummary.size() <= 500))
+        && (!('googleMapsUrl' in data) || (data.googleMapsUrl is string && data.googleMapsUrl.size() <= 300))
+        && (!('assignedTechId' in data) || (data.assignedTechId is string && data.assignedTechId.size() <= 128))
+        && (!('assignedTechName' in data) || (data.assignedTechName is string && data.assignedTechName.size() <= 120))
+        && data.repairChargeAmount is number && data.repairChargeAmount >= 0
+        && data.partsUsed is list && data.partsUsed.size() <= 40
+        && (data.partsUsed.size() == 0 || data.partsUsed[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: DailySession (requires 30-day expiresAt TTL field)
+    function isValidDailySession(data, sessionId) {
+      return data.keys().hasAll(['id', 'techId', 'techName', 'techMobile', 'zone', 'shiftDate', 'status', 'pendingType', 'rejectContext', 'rejectReason', 'issuedTools', 'returnedTools', 'missingTools', 'issuedParts', 'returnedParts', 'createdAt', 'updatedAt', 'expiresAt'])
+        && data.keys().hasOnly(['id', 'techId', 'techName', 'techMobile', 'zone', 'shiftDate', 'status', 'pendingType', 'rejectContext', 'rejectReason', 'rejectedBy', 'rejectedAt', 'approvedBy', 'approvedByRole', 'approvedAt', 'onlineApprovedBy', 'onlineApprovedAt', 'offlineApprovedBy', 'offlineApprovedAt', 'issuedTools', 'returnedTools', 'missingTools', 'issuedParts', 'returnedParts', 'onlinePhotoUrl', 'onlinePhotoExpiresAt', 'offlineDefectivePhotoUrl', 'offlinePhotoExpiresAt', 'createdAt', 'updatedAt', 'expiresAt'])
+        && data.id == sessionId
+        && isValidId(data.techId)
+        && data.techName is string && data.techName.size() >= 1 && data.techName.size() <= 120
+        && data.techMobile is string && data.techMobile.size() == 10 && data.techMobile.matches('^[0-9]{10}$')
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 80
+        && isValidDateStr(data.shiftDate)
+        && data.status in ['OFFLINE', 'PENDING_ONLINE_APPROVAL', 'ONLINE', 'PENDING_OFFLINE_APPROVAL', 'REJECTED']
+        && data.pendingType in ['', 'ONLINE', 'OFFLINE']
+        && data.rejectContext in ['', 'ONLINE', 'OFFLINE']
+        && data.rejectReason is string && data.rejectReason.size() <= 500
+        && (!('rejectedBy' in data) || (data.rejectedBy is string && data.rejectedBy.size() <= 120))
+        && (!('rejectedAt' in data) || (data.rejectedAt is string && data.rejectedAt.size() <= 60))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 120))
+        && (!('approvedByRole' in data) || (data.approvedByRole is string && data.approvedByRole.size() <= 40))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 60))
+        && (!('onlineApprovedBy' in data) || (data.onlineApprovedBy is string && data.onlineApprovedBy.size() <= 120))
+        && (!('onlineApprovedAt' in data) || (data.onlineApprovedAt is string && data.onlineApprovedAt.size() <= 60))
+        && (!('offlineApprovedBy' in data) || (data.offlineApprovedBy is string && data.offlineApprovedBy.size() <= 120))
+        && (!('offlineApprovedAt' in data) || (data.offlineApprovedAt is string && data.offlineApprovedAt.size() <= 60))
+        && data.issuedTools is list && data.issuedTools.size() <= 60
+        && (data.issuedTools.size() == 0 || data.issuedTools[0] is string)
+        && data.returnedTools is list && data.returnedTools.size() <= 60
+        && (data.returnedTools.size() == 0 || data.returnedTools[0] is string)
+        && data.missingTools is list && data.missingTools.size() <= 60
+        && (data.missingTools.size() == 0 || data.missingTools[0] is map)
+        && data.issuedParts is list && data.issuedParts.size() <= 60
+        && (data.issuedParts.size() == 0 || data.issuedParts[0] is map)
+        && data.returnedParts is list && data.returnedParts.size() <= 60
+        && (data.returnedParts.size() == 0 || data.returnedParts[0] is map)
+        && (!('onlinePhotoUrl' in data) || (data.onlinePhotoUrl is string && data.onlinePhotoUrl.size() <= 600000))
+        && (!('onlinePhotoExpiresAt' in data) || (data.onlinePhotoExpiresAt is string && data.onlinePhotoExpiresAt.size() <= 60))
+        && (!('offlineDefectivePhotoUrl' in data) || (data.offlineDefectivePhotoUrl is string && data.offlineDefectivePhotoUrl.size() <= 600000))
+        && (!('offlinePhotoExpiresAt' in data) || (data.offlinePhotoExpiresAt is string && data.offlinePhotoExpiresAt.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.expiresAt is timestamp;
+    }
+
+    // Validation Blueprint: InventoryLog (requires 30-day expiresAt TTL field)
+    function isValidInventoryLog(data, logId) {
+      return data.keys().hasAll(['id', 'sessionId', 'techId', 'techName', 'shiftDate', 'logType', 'status', 'tools', 'parts', 'createdAt', 'updatedAt', 'expiresAt'])
+        && data.keys().hasOnly(['id', 'sessionId', 'techId', 'techName', 'shiftDate', 'logType', 'status', 'tools', 'parts', 'photoUrl', 'photoExpiresAt', 'approvedBy', 'rejectReason', 'createdAt', 'updatedAt', 'expiresAt'])
+        && data.id == logId
+        && isValidId(data.sessionId)
+        && isValidId(data.techId)
+        && data.techName is string && data.techName.size() >= 1 && data.techName.size() <= 120
+        && isValidDateStr(data.shiftDate)
+        && data.logType in ['ONLINE_ISSUE', 'OFFLINE_RETURN']
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.tools is list && data.tools.size() <= 60
+        && (data.tools.size() == 0 || data.tools[0] is string)
+        && data.parts is list && data.parts.size() <= 60
+        && (data.parts.size() == 0 || data.parts[0] is map)
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 600000))
+        && (!('photoExpiresAt' in data) || (data.photoExpiresAt is string && data.photoExpiresAt.size() <= 60))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 120))
+        && (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.expiresAt is timestamp;
+    }
+
+    // Validation Blueprint: PendingShortage (NO expiresAt allowed — permanent until resolved)
+    function isValidPendingShortage(data, shortageId) {
+      return data.keys().hasAll(['id', 'sessionId', 'techId', 'techName', 'techMobile', 'shiftDate', 'itemId', 'itemName', 'itemType', 'shortageQty', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'sessionId', 'techId', 'techName', 'techMobile', 'shiftDate', 'itemId', 'itemName', 'itemType', 'shortageQty', 'reason', 'status', 'resolvedBy', 'resolvedAt', 'createdAt', 'updatedAt'])
+        && data.id == shortageId
+        && isValidId(data.sessionId)
+        && isValidId(data.techId)
+        && data.techName is string && data.techName.size() >= 1 && data.techName.size() <= 120
+        && data.techMobile is string && data.techMobile.size() == 10 && data.techMobile.matches('^[0-9]{10}$')
+        && isValidDateStr(data.shiftDate)
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.itemType in ['TOOL', 'NEW_PART', 'DEFECTIVE_PART']
+        && data.shortageQty is number && data.shortageQty >= 1 && data.shortageQty <= 1000
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.status in ['pending', 'resolved']
+        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 120))
+        && (!('resolvedAt' in data) || (data.resolvedAt is string && data.resolvedAt.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Collection 1: /authorizedEmails/{userId}
     match /authorizedEmails/{userId} {
       allow get: if isVerifiedUser()
         && isValidId(userId)
-        && (isOwner() || userId == request.auth.uid);
+        && (userId == request.auth.uid || isOwner());
 
       allow list: if isOwner();
 
@@ -128,10 +321,8 @@ service cloud.firestore {
         && isValidAuthorizedEmail(incoming(), userId)
         && incoming().createdAt == request.time
         && (
-          // Tier 1: Primary Owner creating an authorization record
           isOwner()
           ||
-          // Tier 2: Verified Google user redeeming an ACTIVE one-time invite code atomically
           (
             userId == request.auth.uid
             && incoming().role == 'OPS_MANAGER'
@@ -144,28 +335,38 @@ service cloud.firestore {
           )
         );
 
-      // Immutable once created; Owner revokes access by deleting the document
-      allow update: if false;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAuthorizedEmail(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().inviteCodeUsed == existing().inviteCodeUsed
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName'])
+        && isOwner();
 
-      allow delete: if isOwner() && isValidId(userId);
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && isOwner();
     }
 
     // Collection 2: /inviteCodes/{codeId}
     match /inviteCodes/{codeId} {
-      // Non-owners can ONLY verify an exact ACTIVE code they typed (zero PII, no listing)
       allow get: if isVerifiedUser()
         && isValidInviteCodeId(codeId)
-        && (isOwner() || (resource != null && existing().status == 'ACTIVE'));
+        && ((resource != null && existing().status == 'ACTIVE') || isOwner());
 
       allow list: if isOwner();
 
-      allow create: if isOwner()
+      allow create: if isVerifiedUser()
         && isValidInviteCodeId(codeId)
         && isValidInviteCode(incoming(), codeId)
         && incoming().status == 'ACTIVE'
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isOwner();
 
       allow update: if isVerifiedUser()
         && isValidInviteCodeId(codeId)
@@ -175,14 +376,12 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Owner resetting a USED code back to ACTIVE (clears PII fields)
           (
-            isOwner()
-            && incoming().status == 'ACTIVE'
+            incoming().status == 'ACTIVE'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedByUid', 'usedByEmail', 'usedAt', 'updatedAt'])
+            && isOwner()
           )
           ||
-          // Tier 2: Verified Google user redeeming an ACTIVE one-time code atomically
           (
             existing().status == 'ACTIVE'
             && incoming().status == 'USED'
@@ -194,20 +393,203 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isOwner() && isValidInviteCodeId(codeId);
+      allow delete: if isVerifiedUser()
+        && isValidInviteCodeId(codeId)
+        && isOwner();
     }
 
-    // Collection 3: /systemConfig/{configId} (Owner-only one-time bootstrap sentinel)
+    // Collection 3: /systemConfig/{configId}
     match /systemConfig/{configId} {
-      allow get: if isOwner() && configId == 'inviteBootstrap';
+      allow get: if isVerifiedUser()
+        && isValidId(configId)
+        && (
+          configId == 'inventoryBootstrap'
+          || (configId in ['inviteBootstrap', 'ownership'] && isOwner())
+        );
+
       allow list: if false;
-      allow create: if isOwner()
-        && configId == 'inviteBootstrap'
-        && isValidSystemBootstrap(incoming())
-        && incoming().seededByUid == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(configId)
+        && (
+          (
+            configId == 'inventoryBootstrap'
+            && isValidSystemBootstrap(incoming())
+            && incoming().seededByUid == request.auth.uid
+            && incoming().createdAt == request.time
+          )
+          ||
+          (
+            configId == 'inviteBootstrap'
+            && isValidSystemBootstrap(incoming())
+            && incoming().seededByUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && isOwner()
+          )
+          ||
+          (
+            configId == 'ownership'
+            && isValidOwnershipConfig(incoming())
+            && incoming().primaryOwnerEmail == request.auth.token.email.lower()
+            && incoming().previousOwnerEmail == ''
+            && incoming().transferredByUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && request.auth.token.email.lower() == 'navovianext@gmail.com'
+            && isOwner()
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(configId)
+        && configId == 'ownership'
+        && isValidOwnershipConfig(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().transferredByUid == request.auth.uid
+        && incoming().previousOwnerEmail == existing().primaryOwnerEmail
+        && incoming().primaryOwnerEmail != existing().primaryOwnerEmail
+        && incoming().diff(existing()).affectedKeys().hasOnly(['primaryOwnerEmail', 'previousOwnerEmail', 'transferredByUid', 'updatedAt'])
+        && isOwner();
+
       allow delete: if false;
+    }
+
+    // Collection 4: /master_tools/{toolId}
+    match /master_tools/{toolId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(toolId)
+        && isValidMasterTool(incoming(), toolId)
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(toolId)
+        && isValidMasterTool(incoming(), toolId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'active'])
+        && isAuthorizedOps();
+      allow delete: if isAuthorizedOps() && isValidId(toolId);
+    }
+
+    // Collection 5: /master_parts/{partId}
+    match /master_parts/{partId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(partId)
+        && isValidMasterPart(incoming(), partId)
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(partId)
+        && isValidMasterPart(incoming(), partId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'active'])
+        && isAuthorizedOps();
+      allow delete: if isAuthorizedOps() && isValidId(partId);
+    }
+
+    // Collection 6: /team_members/{memberId}
+    match /team_members/{memberId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(memberId)
+        && isValidTeamMember(incoming(), memberId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedOps();
+      allow update: if isVerifiedUser()
+        && isValidId(memberId)
+        && isValidTeamMember(incoming(), memberId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'zone', 'role', 'passwordHash', 'passwordSalt', 'requireFirstTimeSetup', 'ratingAvg', 'ratingCount', 'distanceKm', 'updatedAt'])
+            && isAuthorizedOps()
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'passwordSalt', 'requireFirstTimeSetup', 'updatedAt'])
+            && existing().requireFirstTimeSetup == true
+          )
+        );
+      allow delete: if isAuthorizedOps() && isValidId(memberId);
+    }
+
+    // Collection 7: /tickets/{ticketId}
+    match /tickets/{ticketId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidTicketDoc(incoming(), ticketId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidTicketDoc(incoming(), ticketId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedTechId', 'assignedTechName', 'repairChargeAmount', 'partsUsed', 'issueSummary', 'zone', 'googleMapsUrl', 'updatedAt']);
+      allow delete: if isAuthorizedOps() && isValidId(ticketId);
+    }
+
+    // Collection 8: /daily_sessions/{sessionId}
+    match /daily_sessions/{sessionId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidDailySession(incoming(), sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidDailySession(incoming(), sessionId)
+        && incoming().id == existing().id
+        && incoming().techId == existing().techId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pendingType', 'rejectContext', 'rejectReason', 'rejectedBy', 'rejectedAt', 'approvedBy', 'approvedByRole', 'approvedAt', 'onlineApprovedBy', 'onlineApprovedAt', 'offlineApprovedBy', 'offlineApprovedAt', 'issuedTools', 'returnedTools', 'missingTools', 'issuedParts', 'returnedParts', 'onlinePhotoUrl', 'onlinePhotoExpiresAt', 'offlineDefectivePhotoUrl', 'offlinePhotoExpiresAt', 'updatedAt', 'expiresAt']);
+      allow delete: if isAuthorizedOps() && isValidId(sessionId);
+    }
+
+    // Collection 9: /inventory_logs/{logId}
+    match /inventory_logs/{logId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidInventoryLog(incoming(), logId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidInventoryLog(incoming(), logId)
+        && incoming().id == existing().id
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tools', 'parts', 'photoUrl', 'photoExpiresAt', 'approvedBy', 'rejectReason', 'updatedAt', 'expiresAt']);
+      allow delete: if isAuthorizedOps() && isValidId(logId);
+    }
+
+    // Collection 10: /pending_shortages/{shortageId}
+    match /pending_shortages/{shortageId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(shortageId)
+        && isValidPendingShortage(incoming(), shortageId)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(shortageId)
+        && isValidPendingShortage(incoming(), shortageId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt', 'updatedAt']);
+      allow delete: if isAuthorizedOps() && isValidId(shortageId);
     }
   }
 }

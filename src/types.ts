@@ -13,6 +13,13 @@ export type TicketRaisedBy = 'RIDER' | 'TL' | 'MANAGER';
 
 export type AutoWhatsAppStatus = 'SENDING' | 'SENT' | 'WAITING' | 'CANCELLED' | 'ERROR';
 
+export type ShiftStatus =
+  | 'OFFLINE'
+  | 'PENDING_ONLINE_APPROVAL'
+  | 'ONLINE'
+  | 'PENDING_OFFLINE_APPROVAL'
+  | 'REJECTED';
+
 export type TicketStatus =
   | 'NEW_PENDING_BATTERY_CHECK'
   | 'BATTERY_SWAP_DISPATCHED'
@@ -23,6 +30,134 @@ export type TicketStatus =
   | 'AWAITING_PHOTO'
   | 'AWAITING_TECH_RATING'
   | 'COMPLETED';
+
+export interface UsedPartEntry {
+  partId: string;
+  partName: string;
+  qty: number;
+}
+
+export interface IssuedPartEntry {
+  partId: string;
+  partName: string;
+  issuedQty: number;
+}
+
+export interface MissingToolEntry {
+  toolName: string;
+  reason: string;
+}
+
+export interface ReturnPartEntry {
+  partId: string;
+  partName: string;
+  issuedQty: number;
+  usedQty: number;
+  expectedUnusedQty: number;
+  expectedDefectiveQty: number;
+  returnedUnusedQty: number;
+  returnedDefectiveQty: number;
+  shortageNewQty: number;
+  shortageDefectiveQty: number;
+  shortageReason: string;
+}
+
+export interface MasterTool {
+  id: string;
+  name: string;
+  category: string;
+  addedBy: string;
+  addedByRole: 'TECHNICIAN' | 'FIELD_MANAGER' | 'OPS_MANAGER' | 'SYSTEM';
+  active: boolean;
+  createdAtMs: number;
+}
+
+export interface MasterPart {
+  id: string;
+  name: string;
+  category: string;
+  addedBy: string;
+  addedByRole: 'FIELD_MANAGER' | 'OPS_MANAGER' | 'SYSTEM';
+  active: boolean;
+  createdAtMs: number;
+}
+
+export interface DailySession {
+  id: string;
+  techId: string;
+  techName: string;
+  techMobile: string;
+  zone: RouteZone;
+  shiftDate: string; // YYYY-MM-DD (IST)
+  status: ShiftStatus;
+  pendingType: '' | 'ONLINE' | 'OFFLINE';
+  rejectContext: '' | 'ONLINE' | 'OFFLINE';
+  rejectReason: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  approvedBy?: string;
+  approvedByRole?: string;
+  approvedAt?: string;
+  onlineApprovedBy?: string;
+  onlineApprovedAt?: string;
+  offlineApprovedBy?: string;
+  offlineApprovedAt?: string;
+  issuedTools: string[];
+  returnedTools: string[];
+  missingTools: MissingToolEntry[];
+  issuedParts: IssuedPartEntry[];
+  returnedParts: ReturnPartEntry[];
+  onlinePhotoUrl?: string;
+  onlinePhotoExpiresAt?: string;
+  offlineDefectivePhotoUrl?: string;
+  offlinePhotoExpiresAt?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface InventoryLog {
+  id: string;
+  sessionId: string;
+  techId: string;
+  techName: string;
+  shiftDate: string;
+  logType: 'ONLINE_ISSUE' | 'OFFLINE_RETURN';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  tools: string[];
+  parts: (IssuedPartEntry | ReturnPartEntry)[];
+  photoUrl?: string;
+  photoExpiresAt?: string;
+  approvedBy?: string;
+  rejectReason?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PendingShortage {
+  id: string;
+  sessionId: string;
+  techId: string;
+  techName: string;
+  techMobile: string;
+  shiftDate: string;
+  itemId: string;
+  itemName: string;
+  itemType: 'TOOL' | 'NEW_PART' | 'DEFECTIVE_PART';
+  shortageQty: number;
+  reason: string;
+  status: 'pending' | 'resolved';
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ManagerSession {
+  token: string;
+  username: string;
+  role: 'OPS_MANAGER_CREDENTIAL';
+  expiresAt: string;
+}
 
 export interface RiderProfile {
   mobile: string;
@@ -46,6 +181,8 @@ export interface OnFieldManager {
   mobile: string;
   zone: RouteZone;
   password?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
   requireFirstTimeSetup: boolean;
   createdAt: string;
 }
@@ -55,7 +192,9 @@ export interface TeamLead {
   name: string;
   mobile: string;
   zone: RouteZone;
-  password: string;
+  password?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
   createdAt: string;
 }
 
@@ -65,6 +204,8 @@ export interface Technician {
   mobile: string;
   zone: RouteZone;
   password?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
   requireFirstTimeSetup: boolean;
   ratingAvg: number;
   ratingCount: number;
@@ -82,6 +223,7 @@ export interface RSATicket {
   id: string;
   createdAt: string;
   updatedAt: string;
+  shiftDate?: string; // YYYY-MM-DD (IST)
   raisedBy: TicketRaisedBy;
   raisedByLabel: string;
   riderMobile: string;
@@ -117,6 +259,7 @@ export interface RSATicket {
   workStartedAt?: string;
   workCompletedAt?: string;
   repairChargeAmount: number;
+  partsUsed?: UsedPartEntry[];
   zeroChargeReason?: string;
   below199Reason?: string;
   below199ProofPhotoUrl?: string;

@@ -26,13 +26,16 @@ import {
   OperationType,
 } from '../firebase';
 
-export const PRIMARY_OWNER_EMAIL = 'navovianext@gmail.com';
+// Initial bootstrap owner ONLY used before /systemConfig/ownership is created in Firestore.
+// Once initialized, the live Primary Owner email is always read from /systemConfig/ownership.
+export const INITIAL_PRIMARY_OWNER_EMAIL = 'navovianext@gmail.com';
 
 // Seeded once into Firestore by the Primary Owner via sentinel doc systemConfig/inviteBootstrap.
 // Never displayed on public login screens; once used or deleted, they are never auto-recreated.
 const INITIAL_ONE_TIME_CODES = ['DEvi0001', 'Devi2003', 'Revd1111'] as const;
 
 const INVITE_CODE_REGEX = /^[a-zA-Z0-9_\-]{4,32}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface AuthorizedEmailRecord {
   uid: string;
@@ -54,6 +57,13 @@ export interface InviteCodeRecord {
   usedAtLabel?: string;
 }
 
+export interface OwnershipConfigRecord {
+  primaryOwnerEmail: string;
+  previousOwnerEmail: string;
+  transferredByUid: string;
+  updatedAtLabel: string;
+}
+
 export interface UserAuthorizationResult {
   authorized: boolean;
   isOwner: boolean;
@@ -72,8 +82,10 @@ function formatTimestamp(ts: unknown): string {
   return 'Just now';
 }
 
-export function isPrimaryOwnerEmail(email?: string | null): boolean {
-  return (email || '').trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : '';
+  return code === 'permission-denied' || msg.includes('missing or insufficient permissions');
 }
 
 export async function signInWithGooglePopup(): Promise<User> {
@@ -86,15 +98,33 @@ export async function signOutGoogle(): Promise<void> {
 }
 
 /**
- * Ensures the Primary Owner has an AuthorizedEmail record AND seeds the 3 initial
- * one-time invite codes ONCE (guarded by systemConfig/inviteBootstrap sentinel).
+ * Ensures:
+ * 1. /systemConfig/ownership exists in Firestore (initialized with navovianext@gmail.com if unset).
+ * 2. The current Primary Owner has an AuthorizedEmail record with role === 'OWNER'.
+ * 3. The 3 initial one-time invite codes are seeded ONCE (guarded by systemConfig/inviteBootstrap).
  */
-async function ensureOwnerBootstrap(user: User): Promise<void> {
+async function ensureOwnerBootstrap(user: User, ownershipExists: boolean): Promise<void> {
   const uid = user.uid;
   const email = (user.email || '').trim().toLowerCase();
   const displayName = (user.displayName || 'Primary Owner').slice(0, 120);
 
-  // 1. Ensure Primary Owner appears in authorizedEmails directory
+  // 1. Initialize dynamic ownership document once (only navovianext@gmail.com passes rule check)
+  if (!ownershipExists) {
+    const ownershipPath = 'systemConfig/ownership';
+    try {
+      await setDoc(doc(db, 'systemConfig', 'ownership'), {
+        primaryOwnerEmail: email,
+        previousOwnerEmail: '',
+        transferredByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, ownershipPath);
+    }
+  }
+
+  // 2. Ensure Primary Owner appears in authorizedEmails directory with role OWNER
   const ownerDocPath = `authorizedEmails/${uid}`;
   try {
     const ownerSnap = await getDoc(doc(db, 'authorizedEmails', uid));
@@ -107,12 +137,17 @@ async function ensureOwnerBootstrap(user: User): Promise<void> {
         inviteCodeUsed: 'PRIMARY_OWNER',
         createdAt: serverTimestamp(),
       });
+    } else if (ownerSnap.data()?.role !== 'OWNER') {
+      await updateDoc(doc(db, 'authorizedEmails', uid), {
+        role: 'OWNER',
+        displayName,
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, ownerDocPath);
   }
 
-  // 2. One-time seed of the 3 initial invite codes (never runs again once sentinel exists)
+  // 3. One-time seed of the 3 initial invite codes (never runs again once sentinel exists)
   const bootstrapRef = doc(db, 'systemConfig', 'inviteBootstrap');
   try {
     const bootstrapSnap = await getDoc(bootstrapRef);
@@ -141,6 +176,7 @@ async function ensureOwnerBootstrap(user: User): Promise<void> {
 
 /**
  * Checks whether a signed-in Google user is authorized for the Ops Control Panel.
+ * Owner status is verified strictly against Firestore rules (/systemConfig/ownership).
  */
 export async function checkUserAuthorization(
   user: User
@@ -149,8 +185,23 @@ export async function checkUserAuthorization(
     return { authorized: false, isOwner: false, role: null };
   }
 
-  if (isPrimaryOwnerEmail(user.email)) {
-    await ensureOwnerBootstrap(user);
+  // Probe owner-only /systemConfig/ownership document.
+  // - If user IS the current Primary Owner (or navovianext@gmail.com before initialization), getDoc succeeds.
+  // - If user is NOT the Primary Owner, Firestore rejects with permission-denied without leaking the owner email.
+  let isOwner = false;
+  let ownershipExists = false;
+  try {
+    const ownershipSnap = await getDoc(doc(db, 'systemConfig', 'ownership'));
+    isOwner = true;
+    ownershipExists = ownershipSnap.exists();
+  } catch (error) {
+    if (!isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.GET, 'systemConfig/ownership');
+    }
+  }
+
+  if (isOwner) {
+    await ensureOwnerBootstrap(user, ownershipExists);
     return { authorized: true, isOwner: true, role: 'OWNER' };
   }
 
@@ -163,6 +214,118 @@ export async function checkUserAuthorization(
     return { authorized: false, isOwner: false, role: null };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * OWNER-ONLY: Fetch current Primary Ownership metadata from Firestore.
+ */
+export async function fetchOwnershipConfig(): Promise<OwnershipConfigRecord | null> {
+  const path = 'systemConfig/ownership';
+  try {
+    const snap = await getDoc(doc(db, 'systemConfig', 'ownership'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      primaryOwnerEmail: String(data.primaryOwnerEmail || '').toLowerCase(),
+      previousOwnerEmail: String(data.previousOwnerEmail || '').toLowerCase(),
+      transferredByUid: String(data.transferredByUid || ''),
+      updatedAtLabel: formatTimestamp(data.updatedAt),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * OWNER-ONLY: Permanently transfer Primary Ownership to a new verified Google Email ID.
+ * Atomically updates /systemConfig/ownership, demotes the previous owner's directory role
+ * to OPS_MANAGER, and promotes the new owner's directory record to OWNER if already listed.
+ */
+export async function transferPrimaryOwnership(params: {
+  currentOwnerUid: string;
+  currentOwnerEmail: string;
+  newOwnerEmail: string;
+  existingAuthorizedEmails: AuthorizedEmailRecord[];
+}): Promise<{ ok: boolean; message: string; newOwnerEmail?: string }> {
+  const oldEmail = params.currentOwnerEmail.trim().toLowerCase();
+  const nextEmail = params.newOwnerEmail.trim().toLowerCase();
+
+  if (!nextEmail || nextEmail.length < 5 || nextEmail.length > 254 || !EMAIL_REGEX.test(nextEmail)) {
+    return {
+      ok: false,
+      message: 'Please enter a valid Google email address.',
+    };
+  }
+
+  if (nextEmail === oldEmail) {
+    return {
+      ok: false,
+      message: 'New Primary Owner email must be different from the current owner email.',
+    };
+  }
+
+  const ownershipRef = doc(db, 'systemConfig', 'ownership');
+
+  try {
+    // Ensure ownership doc exists before atomic update (safe edge-case guard)
+    const ownershipSnap = await getDoc(ownershipRef);
+    if (!ownershipSnap.exists()) {
+      await setDoc(ownershipRef, {
+        primaryOwnerEmail: oldEmail,
+        previousOwnerEmail: '',
+        transferredByUid: params.currentOwnerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const batch = writeBatch(db);
+
+    // 1. Transfer Primary Ownership in Firestore (rules enforce previousOwnerEmail == existing().primaryOwnerEmail)
+    batch.update(ownershipRef, {
+      primaryOwnerEmail: nextEmail,
+      previousOwnerEmail: oldEmail,
+      transferredByUid: params.currentOwnerUid,
+      updatedAt: serverTimestamp(),
+    });
+
+    // 2. Demote previous owner directory badge to OPS_MANAGER (if present)
+    const oldOwnerRecord = params.existingAuthorizedEmails.find(
+      (r) => r.uid === params.currentOwnerUid
+    );
+    if (oldOwnerRecord && oldOwnerRecord.role === 'OWNER') {
+      batch.update(doc(db, 'authorizedEmails', oldOwnerRecord.uid), {
+        role: 'OPS_MANAGER',
+      });
+    }
+
+    // 3. Promote target owner directory badge to OWNER (if already authorized)
+    const nextOwnerRecord = params.existingAuthorizedEmails.find(
+      (r) => r.email.toLowerCase() === nextEmail
+    );
+    if (nextOwnerRecord && nextOwnerRecord.role !== 'OWNER') {
+      batch.update(doc(db, 'authorizedEmails', nextOwnerRecord.uid), {
+        role: 'OWNER',
+      });
+    }
+
+    await batch.commit();
+
+    return {
+      ok: true,
+      newOwnerEmail: nextEmail,
+      message: `Primary Ownership permanently transferred to ${nextEmail}. You no longer hold Primary Owner privileges.`,
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (isPermissionDeniedError(error) || msg.includes('permission')) {
+      return {
+        ok: false,
+        message: 'Ownership transfer denied. Verify you are signed in as the current Primary Owner.',
+      };
+    }
+    handleFirestoreError(error, OperationType.WRITE, 'systemConfig/ownership');
   }
 }
 

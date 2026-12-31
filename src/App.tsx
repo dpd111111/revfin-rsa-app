@@ -8,14 +8,21 @@ import { Radio, Users, Wrench, Zap, Loader2, RefreshCw } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AppDataset,
+  DailySession,
   GpsLocation,
+  InventoryLog,
   ManagementPortalRole,
+  ManagerSession,
+  MasterPart,
+  MasterTool,
   OnFieldManager,
+  PendingShortage,
   RouteZone,
   RSATicket,
   TeamLead,
   Technician,
   TicketRaisedBy,
+  UsedPartEntry,
 } from './types';
 import { buildGoogleMapsUrl, INITIAL_APP_DATASET } from './mockData';
 import { auth } from './firebase';
@@ -25,6 +32,23 @@ import {
   signInWithGooglePopup,
   signOutGoogle,
 } from './services/authAccessService';
+import {
+  deleteTeamMemberFromCloud,
+  ensureInventoryCatalogSeeded,
+  resetTeamMemberPasswordCloud,
+  saveTeamMemberToCloud,
+  subscribeCloudTicketMetadata,
+  subscribeDailySessions,
+  subscribeInventoryLogs,
+  subscribeMasterParts,
+  subscribeMasterTools,
+  subscribePendingShortages,
+  subscribeTeamMembers,
+  syncTicketToFirestore,
+  updateTeamMemberPassword,
+} from './services/inventoryService';
+import { hashPasswordWithSalt } from './utils/crypto';
+import { getIstDateKey, getIstSnapshot } from './utils/istTime';
 import { GovernanceModal } from './components/GovernanceModal';
 import { RiderSosPortal } from './components/RiderSosPortal';
 import { OpsManagerPortal } from './components/OpsManagerPortal';
@@ -75,6 +99,20 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [opsAuthorized, setOpsAuthorized] = useState(false);
   const [isPrimaryOwner, setIsPrimaryOwner] = useState(false);
+  const [managerSession, setManagerSession] = useState<ManagerSession | null>(null);
+
+  // Real-time Firestore inventory, shift sessions, logs, shortages & ticket metadata (ZERO localStorage)
+  const [masterTools, setMasterTools] = useState<MasterTool[]>([]);
+  const [masterParts, setMasterParts] = useState<MasterPart[]>([]);
+  const [dailySessions, setDailySessions] = useState<DailySession[]>([]);
+  const [, setInventoryLogs] = useState<InventoryLog[]>([]);
+  const [pendingShortages, setPendingShortages] = useState<PendingShortage[]>([]);
+  const [cloudTicketMeta, setCloudTicketMeta] = useState<
+    Record<string, { partsUsed: UsedPartEntry[]; shiftDate?: string }>
+  >({});
+  const cloudTicketMetaRef = useRef<
+    Record<string, { partsUsed: UsedPartEntry[]; shiftDate?: string }>
+  >({});
 
   // Authentication Sessions for Field / TL / Tech portals
   const [loggedInFieldManagerId, setLoggedInFieldManagerId] = useState<string | null>(null);
@@ -82,6 +120,7 @@ export default function App() {
   const [loggedInTechId, setLoggedInTechId] = useState<string | null>(null);
 
   const opsEmail = opsAuthorized && firebaseUser?.email ? firebaseUser.email.toLowerCase() : null;
+  const isCloudReady = Boolean(firebaseUser?.emailVerified);
 
   // Listen to Firebase Auth state & verify Firestore authorization
   useEffect(() => {
@@ -165,6 +204,137 @@ export default function App() {
     return res;
   };
 
+  const handleOwnershipTransferred = async () => {
+    if (!firebaseUser) return;
+    const check = await checkUserAuthorization(firebaseUser);
+    setOpsAuthorized(check.authorized);
+    setIsPrimaryOwner(check.isOwner);
+  };
+
+  // Real-time Firestore cloud sync (7 collections) whenever a verified Google user is signed in
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified) {
+      setMasterTools([]);
+      setMasterParts([]);
+      setDailySessions([]);
+      setInventoryLogs([]);
+      setPendingShortages([]);
+      setCloudTicketMeta({});
+      cloudTicketMetaRef.current = {};
+      return;
+    }
+
+    let active = true;
+    void ensureInventoryCatalogSeeded();
+
+    const unsubs = [
+      subscribeMasterTools((tools) => {
+        if (active) setMasterTools(tools);
+      }),
+      subscribeMasterParts((parts) => {
+        if (active) setMasterParts(parts);
+      }),
+      subscribeTeamMembers(({ technicians, fieldManagers, teamLeads }) => {
+        if (!active) return;
+        setDataset((prev) => ({
+          ...prev,
+          technicians,
+          fieldManagers,
+          teamLeads,
+        }));
+      }),
+      subscribeDailySessions((sessions) => {
+        if (active) setDailySessions(sessions);
+      }),
+      subscribeInventoryLogs((logs) => {
+        if (active) setInventoryLogs(logs);
+      }),
+      subscribePendingShortages((shortages) => {
+        if (active) setPendingShortages(shortages);
+      }),
+      subscribeCloudTicketMetadata((meta) => {
+        if (!active) return;
+        cloudTicketMetaRef.current = meta;
+        setCloudTicketMeta(meta);
+        setDataset((prev) => ({
+          ...prev,
+          tickets: prev.tickets.map((t) => {
+            const m = meta[t.id];
+            if (!m) return t;
+            return {
+              ...t,
+              partsUsed: m.partsUsed.length > 0 ? m.partsUsed : t.partsUsed,
+              shiftDate: m.shiftDate || t.shiftDate,
+            };
+          }),
+        }));
+      }),
+    ];
+
+    return () => {
+      active = false;
+      for (const unsub of unsubs) {
+        unsub();
+      }
+    };
+  }, [authReady, firebaseUser]);
+
+  // Keep ref in sync for merging during Render API polls
+  useEffect(() => {
+    cloudTicketMetaRef.current = cloudTicketMeta;
+  }, [cloudTicketMeta]);
+
+  // Backend-verified Manager Credential Login (secrets live ONLY in server process.env)
+  const handleManagerCredentialLogin = async (
+    username: string,
+    password: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await fetch('/api/auth/manager-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        token?: string;
+        username?: string;
+        role?: 'OPS_MANAGER_CREDENTIAL';
+        expiresAt?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.ok || !data.token || !data.username) {
+        return {
+          ok: false,
+          message: data.message || 'Invalid credentials or server secrets not configured.',
+        };
+      }
+      setManagerSession({
+        token: data.token,
+        username: data.username,
+        role: data.role || 'OPS_MANAGER_CREDENTIAL',
+        expiresAt: data.expiresAt || '',
+      });
+      return { ok: true, message: 'Signed in as Operations Manager.' };
+    } catch {
+      return { ok: false, message: 'Network error contacting authentication server.' };
+    }
+  };
+
+  const handleManagerCredentialLogout = async () => {
+    const token = managerSession?.token;
+    setManagerSession(null);
+    if (!token) return;
+    try {
+      await fetch('/api/auth/manager-logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Session already cleared locally
+    }
+  };
+
   // Real system clock check for After-4:00 PM sequential queue (no manual simulate toggle)
   const isAfter4Pm = new Date().getHours() >= 16;
 
@@ -197,20 +367,30 @@ export default function App() {
     const result = await fetchAllTickets();
     if (result.ok) {
       setDataset((prev) => {
-        const remoteMap = new Map(result.tickets.map((t) => [t.id, t]));
+        const meta = cloudTicketMetaRef.current;
+        const mergedRemote = result.tickets.map((t) => {
+          const m = meta[t.id];
+          if (!m) return t;
+          return {
+            ...t,
+            partsUsed: m.partsUsed.length > 0 ? m.partsUsed : t.partsUsed,
+            shiftDate: m.shiftDate || t.shiftDate,
+          };
+        });
+        const remoteMap = new Map(mergedRemote.map((t) => [t.id, t]));
         // Keep any optimistic tickets that are still being posted to backend
         const pendingLocal = prev.tickets.filter(
           (t) => optimisticIdsRef.current.has(t.id) && !remoteMap.has(t.id)
         );
         // Clear confirmed IDs from optimistic tracker
-        for (const t of result.tickets) {
+        for (const t of mergedRemote) {
           if (optimisticIdsRef.current.has(t.id)) {
             optimisticIdsRef.current.delete(t.id);
           }
         }
         return {
           ...prev,
-          tickets: [...pendingLocal, ...result.tickets],
+          tickets: [...pendingLocal, ...mergedRemote],
         };
       });
       setSyncState('READY');
@@ -315,6 +495,7 @@ export default function App() {
       id: `RSA-${randomNum}`,
       createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       updatedAt: 'Just now',
+      shiftDate: getIstDateKey(),
       riderMobile: ticketData.riderMobile,
       riderName: ticketData.riderName,
       bikeId: ticketData.bikeId,
@@ -369,6 +550,7 @@ export default function App() {
     // 2) Trigger automatic WhatsApp dispatch: POST https://devi-rsa-api.onrender.com/api/ticket/create
     void (async () => {
       await createTicketOnBackend(newTicket);
+      void syncTicketToFirestore(newTicket);
 
       const waResult = await notifyTicketCreated({
         riderPhone: ticketData.riderMobile,
@@ -394,14 +576,21 @@ export default function App() {
     return newTicket;
   };
 
-  // Helper to apply ticket update optimistically AND persist via PUT /api/tickets/:id
+  // Helper to apply ticket update optimistically AND persist via PUT /api/tickets/:id + Firestore cloud sync
   const persistTicketPatch = (ticketId: string, patch: Partial<RSATicket>) => {
-    setDataset((prev) => ({
-      ...prev,
-      tickets: prev.tickets.map((t) =>
+    setDataset((prev) => {
+      const updated = prev.tickets.map((t) =>
         t.id === ticketId ? { ...t, ...patch, updatedAt: 'Just now' } : t
-      ),
-    }));
+      );
+      const target = updated.find((t) => t.id === ticketId);
+      if (target) {
+        void syncTicketToFirestore(target, patch.partsUsed);
+      }
+      return {
+        ...prev,
+        tickets: updated,
+      };
+    });
     void updateTicketOnBackend(ticketId, patch);
   };
 
@@ -515,17 +704,37 @@ export default function App() {
     if (exists) {
       return { ok: false, message: `TL ID "${cleanId}" already exists.` };
     }
+    const newTl: TeamLead = {
+      ...tl,
+      id: cleanId,
+      createdAt: 'Just now',
+    };
     setDataset((prev) => ({
       ...prev,
-      teamLeads: [
-        ...prev.teamLeads,
-        {
-          ...tl,
-          id: cleanId,
-          createdAt: 'Just now',
-        },
-      ],
+      teamLeads: [...prev.teamLeads, newTl],
     }));
+    if (isCloudReady) {
+      void saveTeamMemberToCloud({
+        id: cleanId,
+        role: 'TEAM_LEAD',
+        name: tl.name,
+        mobile: tl.mobile,
+        zone: tl.zone,
+        plainPassword: tl.password,
+        requireFirstTimeSetup: false,
+      });
+    } else if (tl.password) {
+      void hashPasswordWithSalt(tl.password).then(({ hash, salt }) => {
+        setDataset((prev) => ({
+          ...prev,
+          teamLeads: prev.teamLeads.map((item) =>
+            item.id === cleanId
+              ? { ...item, password: undefined, passwordHash: hash, passwordSalt: salt }
+              : item
+          ),
+        }));
+      });
+    }
     return { ok: true, message: `Added Team Lead ${tl.name} (${cleanId}).` };
   };
 
@@ -534,23 +743,36 @@ export default function App() {
       ...prev,
       teamLeads: prev.teamLeads.filter((tl) => tl.id !== tlId),
     }));
+    if (isCloudReady) {
+      void deleteTeamMemberFromCloud(tlId);
+    }
     if (loggedInTlId === tlId) {
       setLoggedInTlId(null);
     }
   };
 
   const handleAddFieldManager = (manager: Omit<OnFieldManager, 'id' | 'createdAt'>) => {
-    setDataset((prev) => {
-      const newFm: OnFieldManager = {
-        ...manager,
-        id: `FM-${105 + prev.fieldManagers.length}`,
-        createdAt: 'Just now',
-      };
-      return {
-        ...prev,
-        fieldManagers: [...prev.fieldManagers, newFm],
-      };
-    });
+    const newId = `FM-${Date.now().toString().slice(-6)}`;
+    const newFm: OnFieldManager = {
+      ...manager,
+      id: newId,
+      createdAt: 'Just now',
+    };
+    setDataset((prev) => ({
+      ...prev,
+      fieldManagers: [...prev.fieldManagers, newFm],
+    }));
+    if (isCloudReady) {
+      void saveTeamMemberToCloud({
+        id: newId,
+        role: 'FIELD_MANAGER',
+        name: manager.name,
+        mobile: manager.mobile,
+        zone: manager.zone,
+        plainPassword: manager.password,
+        requireFirstTimeSetup: manager.requireFirstTimeSetup,
+      });
+    }
   };
 
   const handleResetFieldManagerPassword = (managerId: string) => {
@@ -558,10 +780,19 @@ export default function App() {
       ...prev,
       fieldManagers: prev.fieldManagers.map((fm) =>
         fm.id === managerId
-          ? { ...fm, password: undefined, requireFirstTimeSetup: true }
+          ? {
+              ...fm,
+              password: undefined,
+              passwordHash: undefined,
+              passwordSalt: undefined,
+              requireFirstTimeSetup: true,
+            }
           : fm
       ),
     }));
+    if (isCloudReady) {
+      void resetTeamMemberPasswordCloud(managerId);
+    }
     if (loggedInFieldManagerId === managerId) {
       setLoggedInFieldManagerId(null);
     }
@@ -572,6 +803,9 @@ export default function App() {
       ...prev,
       fieldManagers: prev.fieldManagers.filter((fm) => fm.id !== managerId),
     }));
+    if (isCloudReady) {
+      void deleteTeamMemberFromCloud(managerId);
+    }
     if (loggedInFieldManagerId === managerId) {
       setLoggedInFieldManagerId(null);
     }
@@ -580,29 +814,54 @@ export default function App() {
   const handleAddTechnician = (
     tech: Omit<Technician, 'id' | 'createdAt' | 'ratingAvg' | 'ratingCount' | 'distanceKm'>
   ) => {
-    setDataset((prev) => {
-      const newTech: Technician = {
-        ...tech,
-        id: `TECH-${206 + prev.technicians.length}`,
+    const newId = `TECH-${Date.now().toString().slice(-6)}`;
+    const distanceKm = Number((0.7 + Math.random() * 1.8).toFixed(1));
+    const newTech: Technician = {
+      ...tech,
+      id: newId,
+      ratingAvg: 5.0,
+      ratingCount: 0,
+      distanceKm,
+      createdAt: 'Just now',
+    };
+    setDataset((prev) => ({
+      ...prev,
+      technicians: [...prev.technicians, newTech],
+    }));
+    if (isCloudReady) {
+      void saveTeamMemberToCloud({
+        id: newId,
+        role: 'TECHNICIAN',
+        name: tech.name,
+        mobile: tech.mobile,
+        zone: tech.zone,
+        plainPassword: tech.password,
+        requireFirstTimeSetup: tech.requireFirstTimeSetup,
         ratingAvg: 5.0,
-        ratingCount: 1,
-        distanceKm: Number((0.7 + Math.random() * 1.8).toFixed(1)),
-        createdAt: 'Just now',
-      };
-      return {
-        ...prev,
-        technicians: [...prev.technicians, newTech],
-      };
-    });
+        ratingCount: 0,
+        distanceKm,
+      });
+    }
   };
 
   const handleResetTechnicianPassword = (techId: string) => {
     setDataset((prev) => ({
       ...prev,
       technicians: prev.technicians.map((t) =>
-        t.id === techId ? { ...t, password: undefined, requireFirstTimeSetup: true } : t
+        t.id === techId
+          ? {
+              ...t,
+              password: undefined,
+              passwordHash: undefined,
+              passwordSalt: undefined,
+              requireFirstTimeSetup: true,
+            }
+          : t
       ),
     }));
+    if (isCloudReady) {
+      void resetTeamMemberPasswordCloud(techId);
+    }
     if (loggedInTechId === techId) {
       setLoggedInTechId(null);
     }
@@ -613,16 +872,27 @@ export default function App() {
       ...prev,
       technicians: prev.technicians.filter((t) => t.id !== techId),
     }));
+    if (isCloudReady) {
+      void deleteTeamMemberFromCloud(techId);
+    }
     if (loggedInTechId === techId) {
       setLoggedInTechId(null);
     }
   };
 
-  // Manual Override Assign (Ops) -> PUT /api/tickets/:id + automatic devi_rsa_tech_assigned with Google Maps link
+  // Manual Override Assign (Ops) -> enforces 6:00 PM IST cutoff + PUT /api/tickets/:id + WhatsApp link
   const handleManualOverrideAssign = (
     ticketId: string,
     techId: string
   ): { ok: boolean; message: string } => {
+    const istNow = getIstSnapshot();
+    if (istNow.isAfterTicketCutoff) {
+      return {
+        ok: false,
+        message: istNow.ticketCutoffMessage || 'New RSA ticket assignment closed after 6:00 PM IST',
+      };
+    }
+
     const targetTech = dataset.technicians.find((t) => t.id === techId);
     if (!targetTech) {
       return { ok: false, message: 'Technician not found.' };
@@ -682,14 +952,25 @@ export default function App() {
 
   // 3. ON-FIELD MANAGER: First-Time Password Setup & Battery Serial ID Verification
   const handleFieldManagerFirstTimePassword = (managerId: string, newPassword: string) => {
-    setDataset((prev) => ({
-      ...prev,
-      fieldManagers: prev.fieldManagers.map((fm) =>
-        fm.id === managerId
-          ? { ...fm, password: newPassword, requireFirstTimeSetup: false }
-          : fm
-      ),
-    }));
+    void hashPasswordWithSalt(newPassword).then(({ hash, salt }) => {
+      setDataset((prev) => ({
+        ...prev,
+        fieldManagers: prev.fieldManagers.map((fm) =>
+          fm.id === managerId
+            ? {
+                ...fm,
+                password: undefined,
+                passwordHash: hash,
+                passwordSalt: salt,
+                requireFirstTimeSetup: false,
+              }
+            : fm
+        ),
+      }));
+    });
+    if (isCloudReady) {
+      void updateTeamMemberPassword(managerId, newPassword);
+    }
   };
 
   const handleVerifyBatteryFaultySwap = (ticketId: string, manager: OnFieldManager) => {
@@ -705,6 +986,14 @@ export default function App() {
     ticketId: string,
     manager: OnFieldManager
   ): { ok: boolean; message: string; ticketId?: string } => {
+    const istNow = getIstSnapshot();
+    if (istNow.isAfterTicketCutoff) {
+      return {
+        ok: false,
+        message: istNow.ticketCutoffMessage || 'New RSA ticket assignment closed after 6:00 PM IST',
+      };
+    }
+
     const ticket = dataset.tickets.find((t) => t.id === ticketId);
     if (!ticket) return { ok: false, message: 'Ticket not found.' };
 
@@ -770,12 +1059,25 @@ export default function App() {
 
   // 4. TECHNICIAN PORTAL: First-Time Password Setup & 6-Step Sequential Execution
   const handleTechFirstTimePassword = (techId: string, newPassword: string) => {
-    setDataset((prev) => ({
-      ...prev,
-      technicians: prev.technicians.map((t) =>
-        t.id === techId ? { ...t, password: newPassword, requireFirstTimeSetup: false } : t
-      ),
-    }));
+    void hashPasswordWithSalt(newPassword).then(({ hash, salt }) => {
+      setDataset((prev) => ({
+        ...prev,
+        technicians: prev.technicians.map((t) =>
+          t.id === techId
+            ? {
+                ...t,
+                password: undefined,
+                passwordHash: hash,
+                passwordSalt: salt,
+                requireFirstTimeSetup: false,
+              }
+            : t
+        ),
+      }));
+    });
+    if (isCloudReady) {
+      void updateTeamMemberPassword(techId, newPassword);
+    }
   };
 
   const handleStartTicketSelectEta = (ticketId: string, etaMinutes: 15 | 30 | 45) => {
@@ -807,6 +1109,7 @@ export default function App() {
       zeroChargeReason?: string;
       below199Reason?: string;
       below199ProofPhotoUrl?: string;
+      partsUsed?: UsedPartEntry[];
     }
   ) => {
     persistTicketPatch(ticketId, {
@@ -816,6 +1119,7 @@ export default function App() {
       zeroChargeReason: billingDetails.zeroChargeReason,
       below199Reason: billingDetails.below199Reason,
       below199ProofPhotoUrl: billingDetails.below199ProofPhotoUrl,
+      partsUsed: billingDetails.partsUsed,
     });
   };
 
@@ -1019,6 +1323,7 @@ export default function App() {
             onGoogleSignIn={handleGoogleSignIn}
             onOpsLogout={handleGoogleSignOut}
             onRedeemInviteCode={handleRedeemInviteCode}
+            onOwnershipTransferred={handleOwnershipTransferred}
             onAddFieldManager={handleAddFieldManager}
             onResetFieldManagerPassword={handleResetFieldManagerPassword}
             onRemoveFieldManager={handleRemoveFieldManager}
@@ -1035,6 +1340,14 @@ export default function App() {
             onLogoutTl={() => setLoggedInTlId(null)}
             onCreateTicketAsTl={handleCreateTicketAsTl}
             onTlTicketDecision={handleTlTicketDecision}
+            managerSession={managerSession}
+            onManagerCredentialLogin={handleManagerCredentialLogin}
+            onManagerCredentialLogout={handleManagerCredentialLogout}
+            masterTools={masterTools}
+            masterParts={masterParts}
+            dailySessions={dailySessions}
+            pendingShortages={pendingShortages}
+            isCloudReady={isCloudReady}
           />
         )}
 
@@ -1054,6 +1367,12 @@ export default function App() {
             onCreateTicketAsTl={handleCreateTicketAsTl}
             onCreateTicketAsManager={handleCreateTicketAsManager}
             onTlTicketDecision={handleTlTicketDecision}
+            masterTools={masterTools}
+            masterParts={masterParts}
+            dailySessions={dailySessions}
+            pendingShortages={pendingShortages}
+            isCloudReady={isCloudReady}
+            onRequestGoogleLink={() => void handleGoogleSignIn()}
           />
         )}
 
@@ -1071,6 +1390,12 @@ export default function App() {
             onConfirmPaymentCollected={handleConfirmPaymentCollected}
             onSubmitLiveRepairPhoto={handleSubmitLiveRepairPhoto}
             onRateRiderAndCloseTicket={handleRateRiderAndCloseTicket}
+            masterTools={masterTools}
+            masterParts={masterParts}
+            dailySessions={dailySessions}
+            pendingShortages={pendingShortages}
+            isCloudReady={isCloudReady}
+            onRequestGoogleLink={() => void handleGoogleSignIn()}
           />
         )}
       </main>
@@ -1152,7 +1477,7 @@ export default function App() {
         mode="LIVE_COMPANY"
         liveTermsAccepted={true}
         onAcceptLiveTerms={() => setIsGovernanceModalOpen(false)}
-        isOpsAuthenticated={Boolean(opsEmail)}
+        isOpsAuthenticated={Boolean(opsEmail || managerSession)}
       />
     </div>
   );

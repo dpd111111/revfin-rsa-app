@@ -1,25 +1,24 @@
 # Revfin RSA — Firestore Security Specification (Phase 0 TDD)
 
 ## 1. Data Invariants
-1. **Primary Owner Root of Trust**: Only `navovianext@gmail.com` with `request.auth.token.email_verified == true` has Owner privileges (`isOwner()`).
-2. **One-Time Invite Redemption Atomicity**: A non-owner Google user can ONLY create `/authorizedEmails/{request.auth.uid}` inside an atomic batch that simultaneously transitions an existing `ACTIVE` `/inviteCodes/{codeId}` document to `USED` with `usedByUid == request.auth.uid` and `usedByEmail == request.auth.token.email.lower()`.
-3. **Terminal State Lock on Used Codes**: Once an `/inviteCodes/{codeId}` document has `status == 'USED'`, no non-owner can read, update, or reuse it. Only the Primary Owner can reset it to `ACTIVE` (clearing PII fields) or delete it.
-4. **PII Isolation**:
-   - `/authorizedEmails` cannot be listed by non-owners; non-owners can only `get` their own document `/authorizedEmails/{request.auth.uid}`.
-   - `/inviteCodes` cannot be listed by non-owners; non-owners can only `get` a specific code ID if `status == 'ACTIVE'` (which carries zero user PII).
-5. **No Self-Assigned Owner Role**: Non-owners cannot create an `AuthorizedEmail` with `role: 'OWNER'`.
-6. **Strict Schema & Server Timestamps**: Every document enforces exact key allowlists (`hasAll` + `hasOnly`), string length bounds, ID regex (`^[a-zA-Z0-9_\-]+$`), and `request.time` server timestamps.
+1. **Dynamic Primary Owner Root of Trust**: Only `/systemConfig/ownership.primaryOwnerEmail` (or `navovianext@gmail.com` before initialization) with `email_verified == true` satisfies `isOwner()`.
+2. **Invite Code Atomicity & Ownership PII Isolation**: `/authorizedEmails`, `/inviteCodes`, and `/systemConfig/ownership` remain strictly isolated from non-owners.
+3. **Verified Authentication Gate**: All 7 operational collections (`master_tools`, `master_parts`, `team_members`, `tickets`, `daily_sessions`, `inventory_logs`, `pending_shortages`) require `isVerifiedUser()` (authenticated with verified email).
+4. **No Plaintext Passwords in Firestore**: `team_members` allows only optional `passwordHash` and `passwordSalt`; plaintext `password` is strictly rejected by `hasOnly(...)`.
+5. **Bounded Arrays & Safe Document Sizes**: All list fields (`issuedTools`, `returnedTools`, `missingTools`, `issuedParts`, `returnedParts`, `tools`, `parts`, `partsUsed`) enforce `.size() <= 60` and photo fields stay capped at 600,000 characters.
+6. **Permanent Shortage Integrity**: `pending_shortages` forbids `expiresAt` shadow fields so pending shortages can never be accidentally deleted by TTL. Every shortage requires non-empty `reason` and `shortageQty >= 1 && shortageQty <= 1000`.
+7. **Retention Policy Metadata**: `daily_sessions` and `inventory_logs` require `expiresAt` timestamp (+30 days).
 
-## 2. The "Dirty Dozen" Attack Payloads (All Must Return PERMISSION_DENIED)
-1. **Unauthenticated Read of Invite Codes**: `GET /inviteCodes/DEvi0001` with `auth = null`.
-2. **List Scraping Invite Codes**: `LIST /inviteCodes` as a non-owner verified Google user.
-3. **List Scraping Authorized Emails (PII Leak)**: `LIST /authorizedEmails` as a non-owner verified Google user.
-4. **Cross-User PII Read**: `GET /authorizedEmails/otherUserUid` as `userA`.
-5. **Email Spoofing (Unverified Owner)**: `LIST /inviteCodes` with `email = 'navovianext@gmail.com'` and `email_verified = false`.
-6. **Self-Authorization Without Invite Code**: `CREATE /authorizedEmails/{uid}` with `inviteCodeUsed: 'FAKE9999'` without a matching `ACTIVE` code update in the same batch.
-7. **Invite Code Replay Attack**: `UPDATE /inviteCodes/DEvi0001` from `USED` -> `USED` (or `USED` -> `ACTIVE`) by a second user.
-8. **Shadow Field Injection**: `CREATE /authorizedEmails/{uid}` including an extra ghost field `{ isSuperAdmin: true }`.
-9. **Privilege Escalation to OWNER**: Non-owner attempting `CREATE /authorizedEmails/{uid}` with `role: 'OWNER'` while redeeming a valid code.
-10. **Reading Used Code PII**: Non-owner attempting `GET /inviteCodes/DEvi0001` after `status == 'USED'`.
-11. **Resource Poisoning / Invalid ID**: `CREATE /inviteCodes/../../admin!!` or a 200KB string in `displayName`.
-12. **Client Timestamp Tampering**: `CREATE /authorizedEmails/{uid}` with `createdAt: Timestamp(2020-01-01)` instead of `request.time`.
+## 2. Dirty Dozen Attack Payloads (All Must Return PERMISSION_DENIED)
+1. Unauthenticated read/write on any collection (`auth == null`).
+2. List scraping `/authorizedEmails` or `/inviteCodes` as a non-owner.
+3. Reading `/systemConfig/ownership` as a non-owner.
+4. Injecting plaintext `password` field into `/team_members/{id}`.
+5. Deleting a `/team_members/{id}` record as a non-Ops user.
+6. Creating `/pending_shortages/{id}` with empty `reason` or `shortageQty: 0`.
+7. Adding an `expiresAt` shadow field to `/pending_shortages/{id}` to try to bypass permanent retention.
+8. Creating `/daily_sessions/{id}` with an invalid status enum (`"HACKED"`).
+9. Injecting a 200-element array into `issuedTools` on `/daily_sessions/{id}`.
+10. Creating `/master_tools/{id}` or `/master_parts/{id}` with path-poisoning ID (`../../evil`).
+11. Creating `/inventory_logs/{id}` without `expiresAt` timestamp.
+12. Tampering with `createdAt` or `primaryOwnerEmail` on `/systemConfig/ownership`.

@@ -20,21 +20,40 @@ import {
   ChevronRight,
   Activity,
   Users,
+  ClipboardCheck,
+  ShieldAlert,
+  Package,
 } from 'lucide-react';
 import {
   AppDataset,
+  DailySession,
   GpsLocation,
+  MasterPart,
+  MasterTool,
   OnFieldManager,
+  PendingShortage,
   RouteZone,
   RSATicket,
   TeamLead,
 } from '../types';
+import { verifyPasswordHash } from '../utils/crypto';
+import { useIstClock } from '../utils/istTime';
 import { WhatsAppDispatchPanel } from './WhatsAppDispatchPanel';
 import { GpsLocationCapture } from './GpsLocationCapture';
 import { TLPanel } from './TLPanel';
 import { AccordionPanel, TicketAccordionCard } from './AccordionPanel';
+import { ApprovalInboxPanel } from './ApprovalInboxPanel';
+import { PendingShortagesPanel } from './PendingShortagesPanel';
+import { InventoryCatalogPanel } from './InventoryCatalogPanel';
 
-type FieldSection = 'PENDING' | 'DISPATCHES' | 'CREATE' | 'TECH_LOAD';
+type FieldSection =
+  | 'PENDING'
+  | 'DISPATCHES'
+  | 'CREATE'
+  | 'TECH_LOAD'
+  | 'APPROVALS'
+  | 'SHORTAGES'
+  | 'CATALOG';
 
 interface FieldManagerPortalProps {
   dataset: AppDataset;
@@ -82,6 +101,12 @@ interface FieldManagerPortalProps {
     decision: 'APPROVED' | 'REJECTED',
     tl: TeamLead
   ) => Promise<{ ok: boolean; message: string }>;
+  masterTools: MasterTool[];
+  masterParts: MasterPart[];
+  dailySessions: DailySession[];
+  pendingShortages: PendingShortage[];
+  isCloudReady: boolean;
+  onRequestGoogleLink: () => void;
 }
 
 export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
@@ -99,7 +124,15 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
   onCreateTicketAsTl,
   onCreateTicketAsManager,
   onTlTicketDecision,
+  masterTools,
+  masterParts,
+  dailySessions,
+  pendingShortages,
+  isCloudReady,
+  onRequestGoogleLink,
 }) => {
+  const ist = useIstClock(30_000);
+  const [verifyingAuth, setVerifyingAuth] = useState(false);
   const [panelMode, setPanelMode] = useState<'FIELD_MANAGER' | 'TL_LOGIN'>('FIELD_MANAGER');
 
   // Clean empty login inputs
@@ -135,7 +168,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
     (m) => m.mobile === mobileInput.replace(/\D/g, '').slice(0, 10)
   );
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     if (!matchedManagerByMobile) {
@@ -159,7 +192,16 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
       return;
     }
 
-    if (passwordInput !== (matchedManagerByMobile.password || '')) {
+    setVerifyingAuth(true);
+    const ok = await verifyPasswordHash(
+      passwordInput,
+      matchedManagerByMobile.passwordHash,
+      matchedManagerByMobile.passwordSalt,
+      matchedManagerByMobile.password
+    );
+    setVerifyingAuth(false);
+
+    if (!ok) {
       setAuthError('Invalid password. Please check your credentials and try again.');
       return;
     }
@@ -240,7 +282,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
+          <form onSubmit={(e) => void handleLoginSubmit(e)} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Registered 10-Digit Mobile Number
@@ -316,9 +358,12 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
 
             <button
               type="submit"
-              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition-colors"
+              disabled={verifyingAuth}
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-sm transition-colors"
             >
-              {matchedManagerByMobile?.requireFirstTimeSetup
+              {verifyingAuth
+                ? 'Verifying...'
+                : matchedManagerByMobile?.requireFirstTimeSetup
                 ? 'Save Password & Enter Field Portal'
                 : 'Sign In to Field Manager Portal'}
             </button>
@@ -385,11 +430,19 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
     setPanelOpen(true);
   };
 
+  const pendingApprovalsCount = dailySessions.filter(
+    (s) => s.status === 'PENDING_ONLINE_APPROVAL' || s.status === 'PENDING_OFFLINE_APPROVAL'
+  ).length;
+  const activeShortagesCount = pendingShortages.filter((s) => s.status === 'pending').length;
+
   const sectionTitles: Record<FieldSection, string> = {
     PENDING: `Battery Check (${pendingVerificationTickets.length})`,
     DISPATCHES: `Active Dispatches (${activeFieldTickets.length})`,
     CREATE: '+ Create Rider Ticket',
     TECH_LOAD: `Technician Load (${dataset.technicians.length})`,
+    APPROVALS: `Approval Inbox (${pendingApprovalsCount})`,
+    SHORTAGES: `Pending Shortages (${activeShortagesCount})`,
+    CATALOG: `Tools & Parts (${masterTools.length + masterParts.length})`,
   };
 
   return (
@@ -416,6 +469,22 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
           <span>Sign Out</span>
         </button>
       </div>
+
+      {!isCloudReady && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>Connect Google Sync for real-time shift approvals, tools, and shortage alerts.</span>
+          </div>
+          <button
+            type="button"
+            onClick={onRequestGoogleLink}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0"
+          >
+            Connect Google Sync
+          </button>
+        </div>
+      )}
 
       {dispatchFeedback && (
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs font-medium text-emerald-950">
@@ -516,6 +585,77 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
                 <div className="text-xs font-bold text-slate-900 mt-0.5">Technicians</div>
                 <div className="text-[11px] text-slate-500 truncate">Queue load</div>
               </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openSection('APPROVALS')}
+              className="text-left bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-200 rounded-2xl p-4 space-y-2.5 transition-all relative"
+            >
+              <div className="flex items-center justify-between">
+                <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <ClipboardCheck className="w-4 h-4" />
+                </span>
+                {pendingApprovalsCount > 0 ? (
+                  <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-amber-500 text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums">
+                    {pendingApprovalsCount}
+                  </span>
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                )}
+              </div>
+              <div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {pendingApprovalsCount}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5">Approval Inbox</div>
+                <div className="text-[11px] text-slate-500 truncate">Online / Offline</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openSection('SHORTAGES')}
+              className="text-left bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-200 rounded-2xl p-4 space-y-2.5 transition-all"
+            >
+              <div className="flex items-center justify-between">
+                <span className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center">
+                  <ShieldAlert className="w-4 h-4" />
+                </span>
+                {activeShortagesCount > 0 ? (
+                  <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums">
+                    {activeShortagesCount}
+                  </span>
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                )}
+              </div>
+              <div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {activeShortagesCount}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5">Pending Shortages</div>
+                <div className="text-[11px] text-slate-500 truncate">Missing tools/parts</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openSection('CATALOG')}
+              className="col-span-2 text-left bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-200 rounded-2xl p-4 flex items-center justify-between gap-3 transition-all"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                  <Package className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 truncate">Tools &amp; Parts Catalog</div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {masterTools.length} Tools · {masterParts.length} Spare Parts (+ Add New)
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </button>
           </div>
         </div>
@@ -618,12 +758,27 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
                               const res = onVerifyBatteryOkAutoAssign(ticket.id, currentManager);
                               setDispatchFeedback(res.message);
                             }}
-                            className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                            className={`w-full min-h-[44px] px-4 py-2 rounded-xl text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                              ist.isAfterTicketCutoff
+                                ? 'bg-slate-500 hover:bg-slate-600'
+                                : 'bg-emerald-600 hover:bg-emerald-700'
+                            }`}
                           >
                             <BatteryCharging className="w-4 h-4 shrink-0" />
-                            <span>Battery OK → Assign Tech</span>
+                            <span>
+                              {ist.isAfterTicketCutoff
+                                ? 'Assignment Closed (6 PM IST)'
+                                : 'Battery OK → Assign Tech'}
+                            </span>
                           </button>
                         </div>
+
+                        {ist.isAfterTicketCutoff && (
+                          <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-900 flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                            <span>{ist.ticketCutoffMessage}</span>
+                          </div>
+                        )}
 
                         <WhatsAppDispatchPanel ticket={ticket} compact />
                       </div>
@@ -841,6 +996,37 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
                 </div>
               )}
             </AccordionPanel>
+          )}
+
+          {/* SECTION 5: SHARED APPROVAL INBOX (OR LOGIC) */}
+          {activeSection === 'APPROVALS' && (
+            <ApprovalInboxPanel
+              sessions={dailySessions}
+              pendingShortages={pendingShortages}
+              managerName={currentManager.name}
+              managerRole="On-Field Manager"
+              isCloudReady={isCloudReady}
+            />
+          )}
+
+          {/* SECTION 6: SHARED PENDING SHORTAGES */}
+          {activeSection === 'SHORTAGES' && (
+            <PendingShortagesPanel
+              shortages={pendingShortages}
+              managerName={currentManager.name}
+              isCloudReady={isCloudReady}
+            />
+          )}
+
+          {/* SECTION 7: MASTER TOOLS & PARTS CATALOG */}
+          {activeSection === 'CATALOG' && (
+            <InventoryCatalogPanel
+              tools={masterTools}
+              parts={masterParts}
+              actorName={currentManager.name}
+              actorRole="FIELD_MANAGER"
+              isCloudReady={isCloudReady}
+            />
           )}
         </div>
       )}

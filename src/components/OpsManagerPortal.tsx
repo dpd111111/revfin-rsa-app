@@ -24,24 +24,39 @@ import {
   CheckCheck,
   KeyRound,
   Loader2,
+  ArrowRightLeft,
+  ClipboardCheck,
+  ShieldAlert,
+  Package,
+  Clock,
 } from 'lucide-react';
 import {
   AppDataset,
+  DailySession,
   GpsLocation,
+  ManagerSession,
+  MasterPart,
+  MasterTool,
   OnFieldManager,
+  PendingShortage,
   RouteZone,
   RSATicket,
   TeamLead,
   Technician,
 } from '../types';
+import { useIstClock } from '../utils/istTime';
 import {
   AuthorizedEmailRecord,
   removeAuthorizedEmail,
+  transferPrimaryOwnership,
 } from '../services/authAccessService';
 import { WhatsAppDispatchPanel } from './WhatsAppDispatchPanel';
 import { TLPanel } from './TLPanel';
 import { AccordionPanel, TicketAccordionCard } from './AccordionPanel';
 import { SecurityAccessPanel } from './SecurityAccessPanel';
+import { ApprovalInboxPanel } from './ApprovalInboxPanel';
+import { PendingShortagesPanel } from './PendingShortagesPanel';
+import { InventoryCatalogPanel } from './InventoryCatalogPanel';
 
 type OpsSection =
   | 'LIVE_TICKETS'
@@ -50,6 +65,9 @@ type OpsSection =
   | 'ZONES'
   | 'BILLING'
   | 'TL_DESK'
+  | 'APPROVALS'
+  | 'SHORTAGES'
+  | 'CATALOG'
   | 'SECURITY_ACCESS';
 
 interface OpsManagerPortalProps {
@@ -63,6 +81,7 @@ interface OpsManagerPortalProps {
   onGoogleSignIn: () => Promise<{ ok: boolean; message?: string }>;
   onOpsLogout: () => Promise<void>;
   onRedeemInviteCode: (code: string) => Promise<{ ok: boolean; message: string }>;
+  onOwnershipTransferred: () => Promise<void>;
   onAddFieldManager: (manager: Omit<OnFieldManager, 'id' | 'createdAt'>) => void;
   onResetFieldManagerPassword: (managerId: string) => void;
   onRemoveFieldManager: (managerId: string) => void;
@@ -97,6 +116,17 @@ interface OpsManagerPortalProps {
     decision: 'APPROVED' | 'REJECTED',
     tl: TeamLead
   ) => Promise<{ ok: boolean; message: string }>;
+  managerSession: ManagerSession | null;
+  onManagerCredentialLogin: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  onManagerCredentialLogout: () => Promise<void>;
+  masterTools: MasterTool[];
+  masterParts: MasterPart[];
+  dailySessions: DailySession[];
+  pendingShortages: PendingShortage[];
+  isCloudReady: boolean;
 }
 
 export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
@@ -110,6 +140,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
   onGoogleSignIn,
   onOpsLogout,
   onRedeemInviteCode,
+  onOwnershipTransferred,
   onAddFieldManager,
   onResetFieldManagerPassword,
   onRemoveFieldManager,
@@ -126,8 +157,23 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
   onLogoutTl,
   onCreateTicketAsTl,
   onTlTicketDecision,
+  managerSession,
+  onManagerCredentialLogin,
+  onManagerCredentialLogout,
+  masterTools,
+  masterParts,
+  dailySessions,
+  pendingShortages,
+  isCloudReady,
 }) => {
-  // Real Google Sign-In & One-Time Invite Code verification UI state
+  const ist = useIstClock(30_000);
+
+  // Real Google Sign-In, Manager Credential Login & One-Time Invite Code verification UI state
+  const [loginMethod, setLoginMethod] = useState<'GOOGLE' | 'CREDENTIAL'>('GOOGLE');
+  const [credUsername, setCredUsername] = useState('');
+  const [credPassword, setCredPassword] = useState('');
+  const [credBusy, setCredBusy] = useState(false);
+  const [credError, setCredError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [inviteCodeInput, setInviteCodeInput] = useState('');
@@ -197,6 +243,15 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
   const [removalPinError, setRemovalPinError] = useState<string | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
 
+  // 2-Step Transfer Primary Ownership Lock (protected by same 5-character Security PIN)
+  const [pendingTransferTarget, setPendingTransferTarget] = useState<{
+    newOwnerEmail: string;
+    authorizedEmails: AuthorizedEmailRecord[];
+  } | null>(null);
+  const [enteredTransferPin, setEnteredTransferPin] = useState('');
+  const [transferPinError, setTransferPinError] = useState<string | null>(null);
+  const [transferBusy, setTransferBusy] = useState(false);
+
   const togglePanel = (key: string) =>
     setOpenPanels((prev) => ({ ...prev, [key]: !prev[key] }));
 
@@ -211,6 +266,20 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
       setAuthError(res.message);
     }
     setSigningIn(false);
+  };
+
+  const handleCredentialLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCredBusy(true);
+    setCredError(null);
+    const res = await onManagerCredentialLogin(credUsername.trim(), credPassword);
+    setCredBusy(false);
+    if (!res.ok) {
+      setCredError(res.message);
+    } else {
+      setCredUsername('');
+      setCredPassword('');
+    }
   };
 
   const handleSubmitInviteCode = async (e: React.FormEvent) => {
@@ -235,14 +304,16 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
     return 'text-indigo-700';
   };
 
-  // 1. Auth Loading Gate
-  if (!authReady || authChecking) {
+  const hasCredentialSession = Boolean(managerSession);
+
+  // 1. Auth Loading Gate (skip if already signed in via backend manager credentials)
+  if (!hasCredentialSession && (!authReady || authChecking)) {
     return (
       <div className="max-w-lg mx-auto">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 flex flex-col items-center justify-center gap-3 text-center">
           <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
           <div className="text-sm font-semibold text-slate-900">
-            Verifying Google Account...
+            Verifying Operations Access...
           </div>
           <p className="text-xs text-slate-500">
             Checking authorization status securely.
@@ -252,8 +323,8 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
     );
   }
 
-  // 2. Unauthenticated Screen: Real Google Sign-In ONLY (Zero hardcoded bypasses or demo creds)
-  if (!firebaseUser) {
+  // 2. Unauthenticated Screen: Real Google Sign-In OR Backend-Verified Manager Credential Login
+  if (!firebaseUser && !hasCredentialSession) {
     return (
       <div className="max-w-lg mx-auto">
         <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-7 space-y-5">
@@ -265,54 +336,157 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               Operations Control Sign-In
             </h1>
             <p className="text-xs text-slate-500">
-              Sign in with your Google account. New accounts require a one-time access code from the Primary Owner.
+              Sign in with Google or with server-configured Operations Manager credentials.
             </p>
           </div>
 
-          {authError && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center gap-2.5 text-xs font-medium text-red-900">
-              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>{authError}</span>
-            </div>
-          )}
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMethod('GOOGLE');
+                setCredError(null);
+              }}
+              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-all ${
+                loginMethod === 'GOOGLE'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Google Sign-In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMethod('CREDENTIAL');
+                setAuthError(null);
+              }}
+              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-all ${
+                loginMethod === 'CREDENTIAL'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Manager Login
+            </button>
+          </div>
 
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={() => void handleRealGoogleLogin()}
-            className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-300 text-slate-900 font-semibold text-sm flex items-center justify-center gap-3 shadow-xs transition-colors"
-          >
-            {signingIn ? (
-              <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
-            ) : (
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+          {loginMethod === 'GOOGLE' ? (
+            <div className="space-y-4">
+              {authError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center gap-2.5 text-xs font-medium text-red-900">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>{authError}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void handleRealGoogleLogin()}
+                className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-300 text-slate-900 font-semibold text-sm flex items-center justify-center gap-3 shadow-xs transition-colors"
+              >
+                {signingIn ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+                ) : (
+                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                    />
+                  </svg>
+                )}
+                <span>{signingIn ? 'Opening Google Sign-In...' : 'Continue with Google'}</span>
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={(e) => void handleCredentialLoginSubmit(e)} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="ops-cred-username"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Manager Username
+                </label>
+                <input
+                  id="ops-cred-username"
+                  type="text"
+                  required
+                  autoComplete="username"
+                  value={credUsername}
+                  onChange={(e) => {
+                    setCredUsername(e.target.value);
+                    setCredError(null);
+                  }}
+                  placeholder="Enter manager username"
+                  className="w-full min-h-[46px] px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
                 />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                />
-              </svg>
-            )}
-            <span>{signingIn ? 'Opening Google Sign-In...' : 'Continue with Google'}</span>
-          </button>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ops-cred-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="ops-cred-password"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={credPassword}
+                    onChange={(e) => {
+                      setCredPassword(e.target.value);
+                      setCredError(null);
+                    }}
+                    placeholder="Enter password"
+                    className="w-full min-h-[46px] pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+              </div>
+
+              {credError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center gap-2.5 text-xs font-medium text-red-900">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>{credError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={credBusy}
+                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
+                {credBusy && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                <span>{credBusy ? 'Verifying...' : 'Sign In as Operations Manager'}</span>
+              </button>
+              <p className="text-[11px] text-slate-500 text-center">
+                Credentials are verified securely on the server via environment secrets.
+              </p>
+            </form>
+          )}
         </div>
       </div>
     );
   }
 
   // 3. Signed in with Google, NOT yet authorized -> Clean "Verify Authorized Email" One-Time Access Code Gate
-  if (!opsEmail) {
+  if (!opsEmail && !hasCredentialSession) {
     return (
       <div className="max-w-lg mx-auto">
         <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-7 space-y-5">
@@ -332,7 +506,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-0.5 text-xs">
             <div className="text-slate-500">Signed in Google Email</div>
             <div className="font-mono font-bold text-slate-900 break-all">
-              {firebaseUser.email}
+              {firebaseUser?.email}
             </div>
           </div>
 
@@ -541,6 +715,50 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
     }
   };
 
+  const handleRequestTransferOwnership = (
+    newOwnerEmail: string,
+    authorizedEmails: AuthorizedEmailRecord[]
+  ) => {
+    setPendingTransferTarget({ newOwnerEmail, authorizedEmails });
+    setEnteredTransferPin('');
+    setTransferPinError(null);
+  };
+
+  const handleConfirmTransferOwnership = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingTransferTarget || !firebaseUser || !opsEmail) return;
+
+    if (enteredTransferPin !== securityPin) {
+      setTransferPinError('Incorrect 5-character Security PIN. Transfer cancelled.');
+      return;
+    }
+
+    setTransferBusy(true);
+    setTransferPinError(null);
+    try {
+      const result = await transferPrimaryOwnership({
+        currentOwnerUid: firebaseUser.uid,
+        currentOwnerEmail: opsEmail,
+        newOwnerEmail: pendingTransferTarget.newOwnerEmail,
+        existingAuthorizedEmails: pendingTransferTarget.authorizedEmails,
+      });
+
+      if (!result.ok) {
+        setTransferPinError(result.message);
+        return;
+      }
+
+      setPendingTransferTarget(null);
+      setEnteredTransferPin('');
+      setTransferPinError(null);
+      setActiveSection(null);
+      setOverrideNotice(result.message);
+      await onOwnershipTransferred();
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
   const liveTickets = dataset.tickets.filter(
     (t) => t.status !== 'COMPLETED' && t.status !== 'BATTERY_SWAP_DISPATCHED'
   );
@@ -561,6 +779,12 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
     (t) => Boolean(t.below199Reason) || Boolean(t.zeroChargeReason)
   );
 
+  const opsActorName = opsEmail || managerSession?.username || 'Operations Manager';
+  const pendingApprovalsCount = dailySessions.filter(
+    (s) => s.status === 'PENDING_ONLINE_APPROVAL' || s.status === 'PENDING_OFFLINE_APPROVAL'
+  ).length;
+  const activeShortagesCount = pendingShortages.filter((s) => s.status === 'pending').length;
+
   const sectionTitleMap: Record<OpsSection, string> = {
     LIVE_TICKETS: `Live Tickets (${liveTickets.length})`,
     COMPLETED: `Completed Tickets (${completedTickets.length})`,
@@ -568,6 +792,9 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
     ZONES: `Route Zones (${dataset.zones.length})`,
     BILLING: 'Billing & Audit',
     TL_DESK: 'Team Lead (TL) Desk',
+    APPROVALS: `Approval Inbox (${pendingApprovalsCount})`,
+    SHORTAGES: `Pending Shortages (${activeShortagesCount})`,
+    CATALOG: `Tools & Parts (${masterTools.length + masterParts.length})`,
     SECURITY_ACCESS: 'Security & Access',
   };
 
@@ -581,7 +808,9 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               {isPrimaryOwner ? 'Primary Owner' : 'Operations Manager'}
             </span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono truncate max-w-[190px] sm:max-w-xs">{opsEmail}</span>
+            <span className="font-mono truncate max-w-[190px] sm:max-w-xs">
+              {opsActorName}
+            </span>
           </div>
           <h1 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 truncate">
             Revfin RSA Control Panel
@@ -599,7 +828,16 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void onOpsLogout()}
+            onClick={() => {
+              void (async () => {
+                if (hasCredentialSession) {
+                  await onManagerCredentialLogout();
+                }
+                if (firebaseUser) {
+                  await onOpsLogout();
+                }
+              })();
+            }}
             className="px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold text-slate-700 hover:text-slate-900 border border-slate-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -607,6 +845,35 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
           </button>
         </div>
       </div>
+
+      {!isCloudReady && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>Connect Google Sync to enable real-time Firestore approvals, inventory, and team persistence.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRealGoogleLogin()}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0"
+          >
+            Connect Google Sync
+          </button>
+        </div>
+      )}
+
+      {overrideNotice && (
+        <div className="p-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center justify-between gap-3">
+          <span>{overrideNotice}</span>
+          <button
+            type="button"
+            onClick={() => setOverrideNotice(null)}
+            className="px-2.5 py-1 rounded-md bg-slate-800 text-slate-200 hover:text-white shrink-0"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* CLICK-TO-VIEW SUMMARY GRID DASHBOARD (shown when no section is open) */}
       {activeSection === null ? (
@@ -759,8 +1026,89 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               </div>
             </button>
 
-            {/* Card 7 (PRIMARY OWNER ONLY): Security & Access */}
-            {isPrimaryOwner && (
+            {/* Card 7: Shared Approval Inbox */}
+            <button
+              type="button"
+              onClick={() => setActiveSection('APPROVALS')}
+              className="text-left bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-200 rounded-2xl p-4 space-y-2.5 transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <ClipboardCheck className="w-4 h-4" />
+                </span>
+                {pendingApprovalsCount > 0 ? (
+                  <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-amber-500 text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums">
+                    {pendingApprovalsCount}
+                  </span>
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                )}
+              </div>
+              <div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {pendingApprovalsCount}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5">Approval Inbox</div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  Shift Go Online / Offline
+                </div>
+              </div>
+            </button>
+
+            {/* Card 8: Shared Pending Shortages */}
+            <button
+              type="button"
+              onClick={() => setActiveSection('SHORTAGES')}
+              className="text-left bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-200 rounded-2xl p-4 space-y-2.5 transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center">
+                  <ShieldAlert className="w-4 h-4" />
+                </span>
+                {activeShortagesCount > 0 ? (
+                  <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums">
+                    {activeShortagesCount}
+                  </span>
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                )}
+              </div>
+              <div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {activeShortagesCount}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5">Pending Shortages</div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  Permanent until resolved
+                </div>
+              </div>
+            </button>
+
+            {/* Card 9: Master Tools & Spare Parts Catalog */}
+            <button
+              type="button"
+              onClick={() => setActiveSection('CATALOG')}
+              className="col-span-2 lg:col-span-1 text-left bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-200 rounded-2xl p-4 space-y-2.5 transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
+                  <Package className="w-4 h-4" />
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </div>
+              <div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {masterTools.length + masterParts.length}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5">Tools &amp; Parts</div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {masterTools.length} tools · {masterParts.length} parts
+                </div>
+              </div>
+            </button>
+
+            {/* Card 10 (PRIMARY OWNER ONLY): Security & Access */}
+            {isPrimaryOwner && firebaseUser && opsEmail && (
               <button
                 type="button"
                 onClick={() => setActiveSection('SECURITY_ACCESS')}
@@ -801,19 +1149,6 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
             </div>
           </div>
 
-          {overrideNotice && (
-            <div className="p-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center justify-between gap-3">
-              <span>{overrideNotice}</span>
-              <button
-                type="button"
-                onClick={() => setOverrideNotice(null)}
-                className="px-2.5 py-1 rounded-md bg-slate-800 text-slate-200 hover:text-white shrink-0"
-              >
-                OK
-              </button>
-            </div>
-          )}
-
           {teamActionToast && (
             <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs font-medium text-emerald-950">
               <div className="flex items-center gap-2 min-w-0">
@@ -831,11 +1166,13 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
           )}
 
           {/* OWNER-ONLY SECTION: SECURITY & ACCESS */}
-          {activeSection === 'SECURITY_ACCESS' && isPrimaryOwner && (
+          {activeSection === 'SECURITY_ACCESS' && isPrimaryOwner && firebaseUser && opsEmail && (
             <SecurityAccessPanel
               ownerUid={firebaseUser.uid}
+              ownerEmail={opsEmail}
               refreshSignal={securityRefreshSignal}
               onRequestRemoveEmail={handleRequestRemoveAuthorizedEmail}
+              onRequestTransferOwnership={handleRequestTransferOwnership}
             />
           )}
 
@@ -972,6 +1309,12 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
                               <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
                               <span>Manual Technician Assignment</span>
                             </label>
+                            {ist.isAfterTicketCutoff && (
+                              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-900 flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                <span>{ist.ticketCutoffMessage}</span>
+                              </div>
+                            )}
                             {dataset.technicians.length === 0 ? (
                               <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
                                 No technicians added yet — go to Team → + Add Technician first.
@@ -1716,6 +2059,37 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               onTlTicketDecision={onTlTicketDecision}
             />
           )}
+
+          {/* SECTION 7: SHARED APPROVAL INBOX (OR LOGIC) */}
+          {activeSection === 'APPROVALS' && (
+            <ApprovalInboxPanel
+              sessions={dailySessions}
+              pendingShortages={pendingShortages}
+              managerName={opsActorName}
+              managerRole="Operations Manager"
+              isCloudReady={isCloudReady}
+            />
+          )}
+
+          {/* SECTION 8: SHARED PENDING SHORTAGES */}
+          {activeSection === 'SHORTAGES' && (
+            <PendingShortagesPanel
+              shortages={pendingShortages}
+              managerName={opsActorName}
+              isCloudReady={isCloudReady}
+            />
+          )}
+
+          {/* SECTION 9: MASTER TOOLS & PARTS CATALOG */}
+          {activeSection === 'CATALOG' && (
+            <InventoryCatalogPanel
+              tools={masterTools}
+              parts={masterParts}
+              actorName={opsActorName}
+              actorRole="OPS_MANAGER"
+              isCloudReady={isCloudReady}
+            />
+          )}
         </div>
       )}
 
@@ -1806,6 +2180,96 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
                   className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
                 >
                   {removingBusy ? 'Removing...' : 'Verify PIN & Remove'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 2-STEP TRANSFER PRIMARY OWNERSHIP MODAL (Protected by 5-Character Security PIN) */}
+      {pendingTransferTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-800 font-bold text-base">
+                <ArrowRightLeft className="w-5 h-5 shrink-0" />
+                <span>Confirm Ownership Transfer</span>
+              </div>
+              <button
+                type="button"
+                disabled={transferBusy}
+                onClick={() => setPendingTransferTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1.5">
+              <div>
+                <span className="text-amber-800">Current Owner: </span>
+                <strong className="font-mono break-all">{opsEmail}</strong>
+              </div>
+              <div>
+                <span className="text-amber-800">New Primary Owner: </span>
+                <strong className="font-mono break-all">
+                  {pendingTransferTarget.newOwnerEmail}
+                </strong>
+              </div>
+              <p className="pt-1 text-rose-900 font-medium leading-relaxed">
+                This action is permanent. Once confirmed, {pendingTransferTarget.newOwnerEmail} immediately receives full Primary Owner access to manage Authorized Emails and Invite Codes, and you will lose Primary Owner privileges.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleConfirmTransferOwnership(e)}
+              className="space-y-3.5"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Enter 5-Character Security PIN
+                </label>
+                <input
+                  type="password"
+                  required
+                  maxLength={5}
+                  value={enteredTransferPin}
+                  onChange={(e) => {
+                    setEnteredTransferPin(e.target.value.slice(0, 5));
+                    setTransferPinError(null);
+                  }}
+                  placeholder="Enter 5-character PIN"
+                  className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold tracking-widest text-slate-900 focus:bg-white"
+                />
+              </div>
+
+              {transferPinError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-800">
+                  {transferPinError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={transferBusy}
+                  onClick={() => setPendingTransferTarget(null)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={transferBusy}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  {transferBusy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                  <span>{transferBusy ? 'Transferring...' : 'Verify PIN & Transfer'}</span>
                 </button>
               </div>
             </form>
