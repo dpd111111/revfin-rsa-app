@@ -29,6 +29,7 @@ import {
   AppDataset,
   DailySession,
   GpsLocation,
+  LocalInventoryHandlers,
   MasterPart,
   MasterTool,
   OnFieldManager,
@@ -109,6 +110,7 @@ interface FieldManagerPortalProps {
   isCloudReady?: boolean;
   onRequestGoogleLink?: () => void;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
 }
 
 export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
@@ -131,6 +133,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
   dailySessions,
   pendingShortages,
   onNotify,
+  localHandlers,
 }) => {
   const ist = useIstClock(30_000);
   const [verifyingAuth, setVerifyingAuth] = useState(false);
@@ -255,6 +258,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
           onCreateTicketAsTl={onCreateTicketAsTl}
           onTlTicketDecision={onTlTicketDecision}
           onNotify={onNotify}
+          localHandlers={localHandlers}
         />
       </div>
     );
@@ -1004,6 +1008,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
               managerName={currentManager.name}
               managerRole="On-Field Manager"
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
 
@@ -1013,6 +1018,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
               shortages={pendingShortages}
               managerName={currentManager.name}
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
 
@@ -1024,6 +1030,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
               actorName={currentManager.name}
               actorRole="FIELD_MANAGER"
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
         </div>

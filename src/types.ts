@@ -287,3 +287,56 @@ export interface AppDataset {
   technicians: Technician[];
   tickets: RSATicket[];
 }
+
+export interface LocalInventoryHandlers {
+  addTool?: (params: {
+    name: string;
+    category?: string;
+    addedBy: string;
+    addedByRole: 'TECHNICIAN' | 'FIELD_MANAGER' | 'OPS_MANAGER';
+  }) => Promise<{ ok: boolean; message: string }>;
+  addPart?: (params: {
+    name: string;
+    category?: string;
+    addedBy: string;
+    addedByRole: 'FIELD_MANAGER' | 'OPS_MANAGER';
+  }) => Promise<{ ok: boolean; message: string }>;
+  submitGoOnline?: (params: {
+    tech: Technician;
+    shiftDate: string;
+    selectedTools: string[];
+    issuedParts: IssuedPartEntry[];
+    photoUrl: string;
+    photoExpiresAtIso: string;
+    isResubmit?: boolean;
+  }) => Promise<void>;
+  submitGoOffline?: (params: {
+    session: DailySession;
+    returnedTools: string[];
+    missingTools: MissingToolEntry[];
+    returnedParts: ReturnPartEntry[];
+    defectivePhotoUrl?: string;
+    defectivePhotoExpiresAtIso?: string;
+  }) => Promise<void>;
+  approveSession?: (params: {
+    session: DailySession;
+    managerName: string;
+    managerRole: string;
+  }) => Promise<void>;
+  rejectSession?: (params: {
+    session: DailySession;
+    managerName: string;
+    reason: string;
+  }) => Promise<void>;
+  resolveShortage?: (shortage: PendingShortage, managerName: string) => Promise<void>;
+  uploadPhoto?: (
+    file: File,
+    sessionId: string,
+    kind: 'online' | 'offline_defective'
+  ) => Promise<{ url: string; expiresAtIso: string }>;
+  sendDirectAlert?: (params: {
+    to: string;
+    templateName: string;
+    params: string[];
+  }) => Promise<{ ok: boolean; message: string }>;
+}

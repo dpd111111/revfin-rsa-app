@@ -26,6 +26,7 @@ import {
 import {
   AppDataset,
   DailySession,
+  LocalInventoryHandlers,
   MasterPart,
   MasterTool,
   PendingShortage,
@@ -68,6 +69,8 @@ interface TechnicianPortalProps {
   isCloudReady?: boolean;
   onRequestGoogleLink?: () => void;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
+  bypassShiftTimeLocks?: boolean;
 }
 
 export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
@@ -88,6 +91,8 @@ export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
   dailySessions,
   pendingShortages,
   onNotify,
+  localHandlers,
+  bypassShiftTimeLocks = false,
 }) => {
   // Clean empty login inputs
   const [mobileInput, setMobileInput] = useState('');
@@ -469,6 +474,8 @@ export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
             activeTicketCount={activeQueueTickets.length}
             techPendingShortages={techPendingShortages}
             onNotify={onNotify}
+            localHandlers={localHandlers}
+            bypassShiftTimeLocks={bypassShiftTimeLocks}
           />
 
           <p className="text-xs font-medium text-slate-500 px-1">

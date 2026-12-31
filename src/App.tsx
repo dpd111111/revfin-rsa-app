@@ -4,7 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Radio, Users, Wrench, Zap, Loader2, RefreshCw } from 'lucide-react';
+import { Radio, Users, Wrench, Zap, Loader2, RefreshCw, FlaskConical } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AppDataset,
@@ -55,6 +55,7 @@ import { OpsManagerPortal } from './components/OpsManagerPortal';
 import { FieldManagerPortal } from './components/FieldManagerPortal';
 import { TechnicianPortal } from './components/TechnicianPortal';
 import { ToastHost, ToastItem } from './components/ToastHost';
+import { LocalTestSandbox } from './components/LocalTestSandbox';
 import {
   formatPhoneWith91,
   notifyTechnicianAssigned,
@@ -80,7 +81,14 @@ function resolveRouteFromLocation(): AppRoute {
   return 'ops';
 }
 
-export default function App() {
+function isTestModeLocation(): boolean {
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const hash = window.location.hash.toLowerCase().replace(/^#/, '').replace(/\/+$/, '');
+  const target = hash || path;
+  return target === '/test' || target.startsWith('/test/');
+}
+
+function LiveApp() {
   const [route, setRoute] = useState<AppRoute>(() => resolveRouteFromLocation());
   const [isGovernanceModalOpen, setIsGovernanceModalOpen] = useState(false);
 
@@ -1405,6 +1413,20 @@ export default function App() {
           </a>
 
           <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="/test"
+              onClick={(e) => {
+                e.preventDefault();
+                window.history.pushState({}, '', '/test');
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              }}
+              title="Open isolated localStorage-only testing sandbox (no cloud access)"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <FlaskConical className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Test Mode</span>
+            </a>
+
             {syncState === 'SYNCING' || syncState === 'WAKING' ? (
               <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 whitespace-nowrap shrink-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />
@@ -1598,4 +1620,31 @@ export default function App() {
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
+}
+
+export default function App() {
+  const [isTestRoute, setIsTestRoute] = useState<boolean>(() => isTestModeLocation());
+
+  useEffect(() => {
+    const syncRoute = () => setIsTestRoute(isTestModeLocation());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  if (isTestRoute) {
+    return (
+      <LocalTestSandbox
+        onExitToLive={() => {
+          window.history.pushState({}, '', '/ops');
+          setIsTestRoute(false);
+        }}
+      />
+    );
+  }
+
+  return <LiveApp />;
 }

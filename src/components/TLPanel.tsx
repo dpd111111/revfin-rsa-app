@@ -19,7 +19,7 @@ import {
   Activity,
   FileText,
 } from 'lucide-react';
-import { AppDataset, GpsLocation, RouteZone, RSATicket, TeamLead } from '../types';
+import { AppDataset, GpsLocation, LocalInventoryHandlers, RouteZone, RSATicket, TeamLead } from '../types';
 import { verifyPasswordHash } from '../utils/crypto';
 import { WhatsAppDispatchPanel } from './WhatsAppDispatchPanel';
 import { GpsLocationCapture } from './GpsLocationCapture';
@@ -56,6 +56,7 @@ interface TLPanelProps {
     tl: TeamLead
   ) => Promise<{ ok: boolean; message: string }>;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
 }
 
 export const TLPanel: React.FC<TLPanelProps> = ({
@@ -66,6 +67,7 @@ export const TLPanel: React.FC<TLPanelProps> = ({
   onCreateTicketAsTl,
   onTlTicketDecision,
   onNotify,
+  localHandlers,
 }) => {
   // Login state
   const [identifierInput, setIdentifierInput] = useState('');
@@ -307,11 +309,17 @@ export const TLPanel: React.FC<TLPanelProps> = ({
     } else {
       const templateName =
         decision === 'APPROVED' ? 'ticket_approved' : 'ticket_rejected';
-      const res = await sendWhatsAppTemplate({
-        to: ticket.riderMobile,
-        templateName,
-        params: [ticket.id, ticket.riderName],
-      });
+      const res = localHandlers?.sendDirectAlert
+        ? await localHandlers.sendDirectAlert({
+            to: ticket.riderMobile,
+            templateName,
+            params: [ticket.id, ticket.riderName],
+          })
+        : await sendWhatsAppTemplate({
+            to: ticket.riderMobile,
+            templateName,
+            params: [ticket.id, ticket.riderName],
+          });
       setTlActionBanner({ ok: res.ok, message: res.message });
     }
     setDecisionBusyId(null);
@@ -331,11 +339,17 @@ export const TLPanel: React.FC<TLPanelProps> = ({
     setSendingDirectAlert(true);
     setTlActionBanner(null);
     const params = [directParam1.trim(), directParam2.trim()].filter(Boolean);
-    const res = await sendWhatsAppTemplate({
-      to: formatted,
-      templateName: directTemplate.trim(),
-      params,
-    });
+    const res = localHandlers?.sendDirectAlert
+      ? await localHandlers.sendDirectAlert({
+          to: formatted,
+          templateName: directTemplate.trim(),
+          params,
+        })
+      : await sendWhatsAppTemplate({
+          to: formatted,
+          templateName: directTemplate.trim(),
+          params,
+        });
     setSendingDirectAlert(false);
     setTlActionBanner({ ok: res.ok, message: res.message });
   };

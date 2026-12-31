@@ -20,6 +20,7 @@ import {
 import {
   DailySession,
   IssuedPartEntry,
+  LocalInventoryHandlers,
   MasterPart,
   MasterTool,
   MissingToolEntry,
@@ -48,6 +49,8 @@ interface TechnicianShiftFlowProps {
   isCloudReady?: boolean;
   onRequestGoogleLink?: () => void;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
+  bypassShiftTimeLocks?: boolean;
 }
 
 type FlowMode = 'IDLE' | 'ONLINE_STEP_1' | 'ONLINE_STEP_2' | 'OFFLINE_RETURN';
@@ -61,6 +64,8 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
   activeTicketCount,
   techPendingShortages,
   onNotify,
+  localHandlers,
+  bypassShiftTimeLocks = false,
 }) => {
   const ist = useIstClock(30_000);
   const [flowMode, setFlowMode] = useState<FlowMode>('IDLE');
@@ -101,12 +106,12 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
 
   const hasActiveTicket = activeTicketCount > 0;
   const canClickGoOnline =
-    ist.canGoOnline &&
+    (bypassShiftTimeLocks || ist.canGoOnline) &&
     (currentStatus === 'OFFLINE' ||
       (currentStatus === 'REJECTED' && todaySession?.rejectContext === 'ONLINE'));
 
   const canClickGoOffline =
-    ist.canGoOfflineByTime &&
+    (bypassShiftTimeLocks || ist.canGoOfflineByTime) &&
     !hasActiveTicket &&
     (currentStatus === 'ONLINE' ||
       (currentStatus === 'REJECTED' && todaySession?.rejectContext === 'OFFLINE'));
@@ -179,7 +184,7 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
     if (!clean) return;
     setAddingTool(true);
     try {
-      const res = await addMasterTool({
+      const res = await (localHandlers?.addTool ?? addMasterTool)({
         name: clean,
         category: 'Custom',
         addedBy: tech.name,
@@ -229,7 +234,7 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
         new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
 
       if (onlinePhotoFile) {
-        const uploaded = await uploadVerificationPhoto(
+        const uploaded = await (localHandlers?.uploadPhoto ?? uploadVerificationPhoto)(
           onlinePhotoFile,
           `${tech.id}_${ist.dateKey}`,
           'online'
@@ -246,7 +251,7 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
         }))
         .filter((p) => p.issuedQty > 0);
 
-      await submitGoOnlineRequest({
+      await (localHandlers?.submitGoOnline ?? submitGoOnlineRequest)({
         tech,
         shiftDate: ist.dateKey,
         selectedTools: Array.from(selectedTools),
@@ -341,7 +346,7 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
       let defectivePhotoExpiresAtIso = todaySession.offlinePhotoExpiresAt;
 
       if (offlinePhotoFile) {
-        const uploaded = await uploadVerificationPhoto(
+        const uploaded = await (localHandlers?.uploadPhoto ?? uploadVerificationPhoto)(
           offlinePhotoFile,
           todaySession.id,
           'offline_defective'
@@ -350,7 +355,7 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
         defectivePhotoExpiresAtIso = uploaded.expiresAtIso;
       }
 
-      await submitGoOfflineRequest({
+      await (localHandlers?.submitGoOffline ?? submitGoOfflineRequest)({
         session: todaySession,
         returnedTools: Array.from(returnedToolSet),
         missingTools: missingToolsPreview,
@@ -513,10 +518,10 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
 
             {/* Clear cutoff/block helper messages */}
             <div className="space-y-1 text-[11px] font-medium">
-              {ist.onlineBlockedMessage && currentStatus === 'OFFLINE' && (
+              {!bypassShiftTimeLocks && ist.onlineBlockedMessage && currentStatus === 'OFFLINE' && (
                 <div className="text-rose-700">{ist.onlineBlockedMessage}</div>
               )}
-              {ist.offlineBlockedTimeMessage && currentStatus === 'ONLINE' && (
+              {!bypassShiftTimeLocks && ist.offlineBlockedTimeMessage && currentStatus === 'ONLINE' && (
                 <div className="text-amber-800">{ist.offlineBlockedTimeMessage}</div>
               )}
               {hasActiveTicket && currentStatus === 'ONLINE' && (

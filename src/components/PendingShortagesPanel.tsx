@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldAlert, CheckCircle2, Loader2 } from 'lucide-react';
-import { PendingShortage } from '../types';
+import { LocalInventoryHandlers, PendingShortage } from '../types';
 import { resolvePendingShortage } from '../services/inventoryService';
 import { getDaysPending } from '../utils/istTime';
 import { AccordionPanel } from './AccordionPanel';
@@ -10,12 +10,14 @@ interface PendingShortagesPanelProps {
   managerName: string;
   isCloudReady?: boolean;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
 }
 
 export const PendingShortagesPanel: React.FC<PendingShortagesPanelProps> = ({
   shortages,
   managerName,
   onNotify,
+  localHandlers,
 }) => {
   const [openPending, setOpenPending] = useState(true);
   const [openResolved, setOpenResolved] = useState(false);
@@ -30,7 +32,7 @@ export const PendingShortagesPanel: React.FC<PendingShortagesPanelProps> = ({
     setBusyId(item.id);
     setToast(null);
     try {
-      await resolvePendingShortage(item, managerName);
+      await (localHandlers?.resolveShortage ?? resolvePendingShortage)(item, managerName);
       const msg = `Marked "${item.itemName}" (${item.techName}) as resolved.`;
       setToast({ ok: true, message: msg });
       onNotify?.('success', msg);

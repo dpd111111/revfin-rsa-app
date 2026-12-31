@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Wrench, Package, Plus, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
-import { MasterPart, MasterTool } from '../types';
+import { LocalInventoryHandlers, MasterPart, MasterTool } from '../types';
 import { addMasterPart, addMasterTool } from '../services/inventoryService';
 import { AccordionPanel } from './AccordionPanel';
 
@@ -11,6 +11,7 @@ interface InventoryCatalogPanelProps {
   actorRole: 'FIELD_MANAGER' | 'OPS_MANAGER';
   isCloudReady?: boolean;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
 }
 
 export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
@@ -19,6 +20,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
   actorName,
   actorRole,
   onNotify,
+  localHandlers,
 }) => {
   const [toolsOpen, setToolsOpen] = useState(true);
   const [partsOpen, setPartsOpen] = useState(true);
@@ -36,7 +38,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
     setBusyTool(true);
     setToast(null);
     try {
-      const res = await addMasterTool({
+      const res = await (localHandlers?.addTool ?? addMasterTool)({
         name: newToolName,
         category: newToolCategory,
         addedBy: actorName,
@@ -60,7 +62,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
     setBusyPart(true);
     setToast(null);
     try {
-      const res = await addMasterPart({
+      const res = await (localHandlers?.addPart ?? addMasterPart)({
         name: newPartName,
         category: newPartCategory,
         addedBy: actorName,

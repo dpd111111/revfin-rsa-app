@@ -9,7 +9,7 @@ import {
   Wrench,
   Package,
 } from 'lucide-react';
-import { DailySession, PendingShortage } from '../types';
+import { DailySession, LocalInventoryHandlers, PendingShortage } from '../types';
 import { approveSessionRequest, rejectSessionRequest } from '../services/inventoryService';
 import { getDaysPending } from '../utils/istTime';
 import { PhotoZoomModal } from './PhotoZoomModal';
@@ -22,6 +22,7 @@ interface ApprovalInboxPanelProps {
   managerRole: string;
   isCloudReady?: boolean;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
 }
 
 export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
@@ -30,6 +31,7 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
   managerName,
   managerRole,
   onNotify,
+  localHandlers,
 }) => {
   const [pendingOpen, setPendingOpen] = useState(true);
   const [resolvedOpen, setResolvedOpen] = useState(false);
@@ -55,7 +57,11 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
     setBusyId(session.id);
     setToast(null);
     try {
-      await approveSessionRequest({ session, managerName, managerRole });
+      await (localHandlers?.approveSession ?? approveSessionRequest)({
+        session,
+        managerName,
+        managerRole,
+      });
       const msg = `${session.pendingType === 'ONLINE' ? 'Go Online' : 'Go Offline'} approved for ${session.techName}. Cleared from both managers' pending inbox.`;
       setToast({ ok: true, message: msg });
       onNotify?.('success', msg);
@@ -74,7 +80,7 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
     setBusyId(rejectTarget.id);
     setToast(null);
     try {
-      await rejectSessionRequest({
+      await (localHandlers?.rejectSession ?? rejectSessionRequest)({
         session: rejectTarget,
         managerName,
         reason: rejectReason.trim(),

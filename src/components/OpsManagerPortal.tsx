@@ -34,6 +34,7 @@ import {
   AppDataset,
   DailySession,
   GpsLocation,
+  LocalInventoryHandlers,
   ManagerSession,
   MasterPart,
   MasterTool,
@@ -128,6 +129,7 @@ interface OpsManagerPortalProps {
   pendingShortages: PendingShortage[];
   isCloudReady?: boolean;
   onNotify?: (type: 'success' | 'error', message: string) => void;
+  localHandlers?: LocalInventoryHandlers;
 }
 
 export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
@@ -166,6 +168,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
   dailySessions,
   pendingShortages,
   onNotify,
+  localHandlers,
 }) => {
   const ist = useIstClock(30_000);
 
@@ -2043,6 +2046,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               onCreateTicketAsTl={onCreateTicketAsTl}
               onTlTicketDecision={onTlTicketDecision}
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
 
@@ -2054,6 +2058,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               managerName={opsActorName}
               managerRole="Operations Manager"
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
 
@@ -2063,6 +2068,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               shortages={pendingShortages}
               managerName={opsActorName}
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
 
@@ -2074,6 +2080,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               actorName={opsActorName}
               actorRole="OPS_MANAGER"
               onNotify={onNotify}
+              localHandlers={localHandlers}
             />
           )}
         </div>
