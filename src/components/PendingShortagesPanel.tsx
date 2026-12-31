@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldAlert, CheckCircle2, Loader2, AlertTriangle } from 'lucide-react';
+import { ShieldAlert, CheckCircle2, Loader2 } from 'lucide-react';
 import { PendingShortage } from '../types';
 import { resolvePendingShortage } from '../services/inventoryService';
 import { getDaysPending } from '../utils/istTime';
@@ -8,28 +8,36 @@ import { AccordionPanel } from './AccordionPanel';
 interface PendingShortagesPanelProps {
   shortages: PendingShortage[];
   managerName: string;
-  isCloudReady: boolean;
+  isCloudReady?: boolean;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const PendingShortagesPanel: React.FC<PendingShortagesPanelProps> = ({
   shortages,
   managerName,
-  isCloudReady,
+  onNotify,
 }) => {
   const [openPending, setOpenPending] = useState(true);
   const [openResolved, setOpenResolved] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
 
   const pendingItems = shortages.filter((s) => s.status === 'pending');
   const resolvedItems = shortages.filter((s) => s.status === 'resolved');
 
   const handleResolve = async (item: PendingShortage) => {
+    if (busyId) return;
     setBusyId(item.id);
     setToast(null);
     try {
       await resolvePendingShortage(item, managerName);
-      setToast(`Marked "${item.itemName}" (${item.techName}) as resolved.`);
+      const msg = `Marked "${item.itemName}" (${item.techName}) as resolved.`;
+      setToast({ ok: true, message: msg });
+      onNotify?.('success', msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to resolve shortage.';
+      setToast({ ok: false, message: msg });
+      onNotify?.('error', msg);
     } finally {
       setBusyId(null);
     }
@@ -43,16 +51,15 @@ export const PendingShortagesPanel: React.FC<PendingShortagesPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {!isCloudReady && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs text-amber-900">
-          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>Sign in with Google to view and resolve permanent shortage records.</span>
-        </div>
-      )}
-
       {toast && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs font-medium text-emerald-900">
-          <span>{toast}</span>
+        <div
+          className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium ${
+            toast.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span>{toast.message}</span>
           <button type="button" onClick={() => setToast(null)} className="underline shrink-0">
             OK
           </button>
@@ -106,7 +113,7 @@ export const PendingShortagesPanel: React.FC<PendingShortagesPanelProps> = ({
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      disabled={busyId === item.id || !isCloudReady}
+                      disabled={busyId === item.id}
                       onClick={() => void handleResolve(item)}
                       className="min-h-[38px] px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold inline-flex items-center gap-1.5"
                     >

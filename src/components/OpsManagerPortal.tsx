@@ -110,7 +110,7 @@ interface OpsManagerPortalProps {
       issueSummary: string;
     },
     tl: TeamLead
-  ) => RSATicket;
+  ) => RSATicket | Promise<RSATicket>;
   onTlTicketDecision?: (
     ticketId: string,
     decision: 'APPROVED' | 'REJECTED',
@@ -126,7 +126,8 @@ interface OpsManagerPortalProps {
   masterParts: MasterPart[];
   dailySessions: DailySession[];
   pendingShortages: PendingShortage[];
-  isCloudReady: boolean;
+  isCloudReady?: boolean;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
@@ -164,12 +165,12 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
   masterParts,
   dailySessions,
   pendingShortages,
-  isCloudReady,
+  onNotify,
 }) => {
   const ist = useIstClock(30_000);
 
-  // Real Google Sign-In, Manager Credential Login & One-Time Invite Code verification UI state
-  const [loginMethod, setLoginMethod] = useState<'GOOGLE' | 'CREDENTIAL'>('GOOGLE');
+  // Real Manager Credential Login & Google Sign-In UI state (Credential tab default for simple business login)
+  const [loginMethod, setLoginMethod] = useState<'GOOGLE' | 'CREDENTIAL'>('CREDENTIAL');
   const [credUsername, setCredUsername] = useState('');
   const [credPassword, setCredPassword] = useState('');
   const [credBusy, setCredBusy] = useState(false);
@@ -845,22 +846,6 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
           </button>
         </div>
       </div>
-
-      {!isCloudReady && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>Connect Google Sync to enable real-time Firestore approvals, inventory, and team persistence.</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleRealGoogleLogin()}
-            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0"
-          >
-            Connect Google Sync
-          </button>
-        </div>
-      )}
 
       {overrideNotice && (
         <div className="p-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center justify-between gap-3">
@@ -2057,6 +2042,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               onLogoutTl={onLogoutTl}
               onCreateTicketAsTl={onCreateTicketAsTl}
               onTlTicketDecision={onTlTicketDecision}
+              onNotify={onNotify}
             />
           )}
 
@@ -2067,7 +2053,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               pendingShortages={pendingShortages}
               managerName={opsActorName}
               managerRole="Operations Manager"
-              isCloudReady={isCloudReady}
+              onNotify={onNotify}
             />
           )}
 
@@ -2076,7 +2062,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
             <PendingShortagesPanel
               shortages={pendingShortages}
               managerName={opsActorName}
-              isCloudReady={isCloudReady}
+              onNotify={onNotify}
             />
           )}
 
@@ -2087,7 +2073,7 @@ export const OpsManagerPortal: React.FC<OpsManagerPortalProps> = ({
               parts={masterParts}
               actorName={opsActorName}
               actorRole="OPS_MANAGER"
-              isCloudReady={isCloudReady}
+              onNotify={onNotify}
             />
           )}
         </div>

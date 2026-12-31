@@ -9,7 +9,8 @@ interface InventoryCatalogPanelProps {
   parts: MasterPart[];
   actorName: string;
   actorRole: 'FIELD_MANAGER' | 'OPS_MANAGER';
-  isCloudReady: boolean;
+  isCloudReady?: boolean;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
@@ -17,7 +18,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
   parts,
   actorName,
   actorRole,
-  isCloudReady,
+  onNotify,
 }) => {
   const [toolsOpen, setToolsOpen] = useState(true);
   const [partsOpen, setPartsOpen] = useState(true);
@@ -31,44 +32,54 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
 
   const handleAddTool = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newToolName.trim()) return;
+    if (!newToolName.trim() || busyTool) return;
     setBusyTool(true);
     setToast(null);
-    const res = await addMasterTool({
-      name: newToolName,
-      category: newToolCategory,
-      addedBy: actorName,
-      addedByRole: actorRole,
-    });
-    setToast(res);
-    if (res.ok) setNewToolName('');
-    setBusyTool(false);
+    try {
+      const res = await addMasterTool({
+        name: newToolName,
+        category: newToolCategory,
+        addedBy: actorName,
+        addedByRole: actorRole,
+      });
+      setToast(res);
+      onNotify?.(res.ok ? 'success' : 'error', res.message);
+      if (res.ok) setNewToolName('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save tool.';
+      setToast({ ok: false, message: msg });
+      onNotify?.('error', msg);
+    } finally {
+      setBusyTool(false);
+    }
   };
 
   const handleAddPart = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPartName.trim()) return;
+    if (!newPartName.trim() || busyPart) return;
     setBusyPart(true);
     setToast(null);
-    const res = await addMasterPart({
-      name: newPartName,
-      category: newPartCategory,
-      addedBy: actorName,
-      addedByRole: actorRole,
-    });
-    setToast(res);
-    if (res.ok) setNewPartName('');
-    setBusyPart(false);
+    try {
+      const res = await addMasterPart({
+        name: newPartName,
+        category: newPartCategory,
+        addedBy: actorName,
+        addedByRole: actorRole,
+      });
+      setToast(res);
+      onNotify?.(res.ok ? 'success' : 'error', res.message);
+      if (res.ok) setNewPartName('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save spare part.';
+      setToast({ ok: false, message: msg });
+      onNotify?.('error', msg);
+    } finally {
+      setBusyPart(false);
+    }
   };
 
   return (
     <div className="space-y-4">
-      {!isCloudReady && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs text-amber-900">
-          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>Sign in with Google to save and sync tools &amp; spare parts in real time across all devices.</span>
-        </div>
-      )}
 
       {toast && (
         <div
@@ -105,14 +116,14 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
             <input
               type="text"
               required
-              disabled={!isCloudReady}
+              disabled={busyTool}
               value={newToolName}
               onChange={(e) => setNewToolName(e.target.value)}
               placeholder="New tool name (e.g. Torque Wrench)"
               className="flex-1 min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs"
             />
             <select
-              disabled={!isCloudReady}
+              disabled={busyTool}
               value={newToolCategory}
               onChange={(e) => setNewToolCategory(e.target.value)}
               className="min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs"
@@ -126,7 +137,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
             </select>
             <button
               type="submit"
-              disabled={busyTool || !isCloudReady}
+              disabled={busyTool}
               className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {busyTool ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
@@ -136,7 +147,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
 
           {tools.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-500">
-              No tools loaded yet. Link Google Sign-In to initialize the standard EV tool catalog.
+              Syncing standard EV tool catalog automatically...
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -172,14 +183,14 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
             <input
               type="text"
               required
-              disabled={!isCloudReady}
+              disabled={busyPart}
               value={newPartName}
               onChange={(e) => setNewPartName(e.target.value)}
               placeholder="New spare part name (e.g. Motor Relay)"
               className="flex-1 min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs"
             />
             <select
-              disabled={!isCloudReady}
+              disabled={busyPart}
               value={newPartCategory}
               onChange={(e) => setNewPartCategory(e.target.value)}
               className="min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs"
@@ -193,7 +204,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
             </select>
             <button
               type="submit"
-              disabled={busyPart || !isCloudReady}
+              disabled={busyPart}
               className="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {busyPart ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
@@ -203,7 +214,7 @@ export const InventoryCatalogPanel: React.FC<InventoryCatalogPanelProps> = ({
 
           {parts.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-500">
-              No spare parts loaded yet. Link Google Sign-In to initialize the standard EV parts catalog.
+              Syncing standard EV spare parts catalog automatically...
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">

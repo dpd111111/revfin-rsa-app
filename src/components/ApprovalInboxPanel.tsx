@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   ZoomIn,
   ShieldAlert,
   Loader2,
@@ -21,7 +20,8 @@ interface ApprovalInboxPanelProps {
   pendingShortages: PendingShortage[];
   managerName: string;
   managerRole: string;
-  isCloudReady: boolean;
+  isCloudReady?: boolean;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
@@ -29,7 +29,7 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
   pendingShortages,
   managerName,
   managerRole,
-  isCloudReady,
+  onNotify,
 }) => {
   const [pendingOpen, setPendingOpen] = useState(true);
   const [resolvedOpen, setResolvedOpen] = useState(false);
@@ -51,14 +51,18 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
   );
 
   const handleApprove = async (session: DailySession) => {
+    if (busyId) return;
     setBusyId(session.id);
     setToast(null);
     try {
       await approveSessionRequest({ session, managerName, managerRole });
-      setToast({
-        ok: true,
-        message: `${session.pendingType === 'ONLINE' ? 'Go Online' : 'Go Offline'} approved for ${session.techName}. Cleared from both managers' pending inbox.`,
-      });
+      const msg = `${session.pendingType === 'ONLINE' ? 'Go Online' : 'Go Offline'} approved for ${session.techName}. Cleared from both managers' pending inbox.`;
+      setToast({ ok: true, message: msg });
+      onNotify?.('success', msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Approval failed. Please retry.';
+      setToast({ ok: false, message: msg });
+      onNotify?.('error', msg);
     } finally {
       setBusyId(null);
     }
@@ -66,7 +70,7 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
 
   const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectTarget || !rejectReason.trim()) return;
+    if (!rejectTarget || !rejectReason.trim() || busyId) return;
     setBusyId(rejectTarget.id);
     setToast(null);
     try {
@@ -75,12 +79,15 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
         managerName,
         reason: rejectReason.trim(),
       });
-      setToast({
-        ok: true,
-        message: `Rejected ${rejectTarget.techName}'s request. Technician can now Edit & Resubmit.`,
-      });
+      const msg = `Rejected ${rejectTarget.techName}'s request. Technician can now Edit & Resubmit.`;
+      setToast({ ok: true, message: msg });
+      onNotify?.('success', msg);
       setRejectTarget(null);
       setRejectReason('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Rejection failed. Please retry.';
+      setToast({ ok: false, message: msg });
+      onNotify?.('error', msg);
     } finally {
       setBusyId(null);
     }
@@ -88,12 +95,6 @@ export const ApprovalInboxPanel: React.FC<ApprovalInboxPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {!isCloudReady && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs text-amber-900">
-          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>Sign in with Google to receive live Go Online / Go Offline approvals across all devices.</span>
-        </div>
-      )}
 
       {toast && (
         <div

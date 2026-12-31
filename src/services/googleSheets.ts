@@ -12,10 +12,10 @@ export interface SheetSyncResult {
 }
 
 /**
- * Reusable Google Sheets sync helper.
+ * Silent background Google Sheets sync helper.
  * 1. Sends payload through backend proxy POST /api/sheets/sync (uses server SHEET_WEBHOOK_URL).
  * 2. If server URL is unset and VITE_SHEET_WEBHOOK_URL is configured, sends directly.
- * 3. If neither is configured, gracefully skips with a console warning (never crashes app).
+ * 3. If neither is configured (or request fails), skips silently with zero UI/console warnings.
  */
 export async function syncToGoogleSheet(
   sheetName: GoogleSheetTab,
@@ -26,7 +26,11 @@ export async function syncToGoogleSheet(
   try {
     const proxyRes = await fetch('/api/sheets/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'RevfinRSA',
+      },
+      credentials: 'include',
       body: JSON.stringify({ sheetName, payload: sanitizedPayload }),
     });
 
@@ -37,7 +41,7 @@ export async function syncToGoogleSheet(
       }
     }
   } catch {
-    // Fall through to optional VITE_SHEET_WEBHOOK_URL check
+    // Silent fallback to optional VITE_SHEET_WEBHOOK_URL check
   }
 
   const clientWebhookUrl = (
@@ -45,13 +49,9 @@ export async function syncToGoogleSheet(
   )?.trim();
 
   if (!clientWebhookUrl) {
-    console.warn(
-      `[GoogleSheets] Skipped sync for "${sheetName}" — set SHEET_WEBHOOK_URL (recommended) or VITE_SHEET_WEBHOOK_URL to enable live sync.`
-    );
     return {
       ok: false,
       skipped: true,
-      reason: 'Google Sheet webhook URL not configured.',
     };
   }
 
@@ -67,12 +67,10 @@ export async function syncToGoogleSheet(
       }),
     });
     return { ok: response.type === 'opaque' || response.ok };
-  } catch (error) {
-    console.warn(`[GoogleSheets] Sync failed for "${sheetName}":`, error);
+  } catch {
     return {
       ok: false,
       skipped: true,
-      reason: error instanceof Error ? error.message : 'Network error',
     };
   }
 }

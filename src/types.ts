@@ -153,7 +153,7 @@ export interface PendingShortage {
 }
 
 export interface ManagerSession {
-  token: string;
+  token?: string;
   username: string;
   role: 'OPS_MANAGER_CREDENTIAL';
   expiresAt: string;

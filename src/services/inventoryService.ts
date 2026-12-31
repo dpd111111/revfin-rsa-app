@@ -111,7 +111,6 @@ function safeId(raw: string): string {
  */
 export async function ensureInventoryCatalogSeeded(): Promise<void> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
 
   const sentinelRef = doc(db, 'systemConfig', 'inventoryBootstrap');
   try {
@@ -143,7 +142,7 @@ export async function ensureInventoryCatalogSeeded(): Promise<void> {
     }
     batch.set(sentinelRef, {
       seeded: true,
-      seededByUid: user.uid,
+      seededByUid: user?.uid || 'auto-bootstrap',
       createdAt: serverTimestamp(),
     });
     await batch.commit();
@@ -617,9 +616,6 @@ export async function syncTicketToFirestore(
   ticket: RSATicket,
   partsUsedOverride?: UsedPartEntry[]
 ): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
-
   const ticketId = safeId(ticket.id);
   const shiftDate = ticket.shiftDate || getIstDateKey();
   const safePartsUsed = (partsUsedOverride ?? ticket.partsUsed ?? [])

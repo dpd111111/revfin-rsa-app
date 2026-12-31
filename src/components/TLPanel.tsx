@@ -49,12 +49,13 @@ interface TLPanelProps {
       issueSummary: string;
     },
     tl: TeamLead
-  ) => RSATicket;
+  ) => RSATicket | Promise<RSATicket>;
   onTlTicketDecision?: (
     ticketId: string,
     decision: 'APPROVED' | 'REJECTED',
     tl: TeamLead
   ) => Promise<{ ok: boolean; message: string }>;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const TLPanel: React.FC<TLPanelProps> = ({
@@ -64,6 +65,7 @@ export const TLPanel: React.FC<TLPanelProps> = ({
   onLogoutTl,
   onCreateTicketAsTl,
   onTlTicketDecision,
+  onNotify,
 }) => {
   // Login state
   const [identifierInput, setIdentifierInput] = useState('');
@@ -95,6 +97,7 @@ export const TLPanel: React.FC<TLPanelProps> = ({
   const [batterySerialId, setBatterySerialId] = useState('');
   const [issueSummary, setIssueSummary] = useState('');
   const [gpsLocation, setGpsLocation] = useState<GpsLocation | null>(null);
+  const [submittingTicket, setSubmittingTicket] = useState(false);
   const [lastCreatedTicketId, setLastCreatedTicketId] = useState<string | null>(null);
 
   const toggleTicket = (id: string) =>
@@ -247,37 +250,49 @@ export const TLPanel: React.FC<TLPanelProps> = ({
     Boolean(batterySerialId.trim()) &&
     Boolean(issueSummary.trim());
 
-  const handleSubmitTlTicket = (e: React.FormEvent) => {
+  const handleSubmitTlTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmitTlTicket || !gpsLocation) return;
+    if (!canSubmitTlTicket || !gpsLocation || submittingTicket) return;
 
-    const finalName = existingRider ? existingRider.name : riderName.trim() || 'Rider';
-    const finalBike = existingRider
-      ? existingRider.bikeId
-      : bikeId.trim().toUpperCase() || 'EV-BIKE';
+    setSubmittingTicket(true);
+    try {
+      const finalName = existingRider ? existingRider.name : riderName.trim() || 'Rider';
+      const finalBike = existingRider
+        ? existingRider.bikeId
+        : bikeId.trim().toUpperCase() || 'EV-BIKE';
 
-    const created = onCreateTicketAsTl(
-      {
-        riderMobile: cleanRiderMobile,
-        riderName: finalName,
-        bikeId: finalBike,
-        batterySerialId: batterySerialId.trim().toUpperCase(),
-        zone,
-        gpsLocation,
-        videoFileName: '',
-        issueSummary:
-          issueSummary.trim() || `Breakdown raised on behalf of rider by TL (${currentTl.id})`,
-      },
-      currentTl
-    );
+      const created = await onCreateTicketAsTl(
+        {
+          riderMobile: cleanRiderMobile,
+          riderName: finalName,
+          bikeId: finalBike,
+          batterySerialId: batterySerialId.trim().toUpperCase(),
+          zone,
+          gpsLocation,
+          videoFileName: '',
+          issueSummary:
+            issueSummary.trim() || `Breakdown raised on behalf of rider by TL (${currentTl.id})`,
+        },
+        currentTl
+      );
 
-    setLastCreatedTicketId(created.id);
-    setRiderMobile('');
-    setRiderName('');
-    setBikeId('');
-    setBatterySerialId('');
-    setIssueSummary('');
-    setGpsLocation(null);
+      setLastCreatedTicketId(created.id);
+      const msg = `Ticket ${created.id} created (Raised by TL: ${currentTl.id}).`;
+      setTlActionBanner({ ok: true, message: msg });
+      onNotify?.('success', msg);
+      setRiderMobile('');
+      setRiderName('');
+      setBikeId('');
+      setBatterySerialId('');
+      setIssueSummary('');
+      setGpsLocation(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to create ticket. Please retry.';
+      setTlActionBanner({ ok: false, message: msg });
+      onNotify?.('error', msg);
+    } finally {
+      setSubmittingTicket(false);
+    }
   };
 
   const handleDecisionClick = async (
@@ -621,7 +636,7 @@ export const TLPanel: React.FC<TLPanelProps> = ({
               isOpen={panelOpen}
               onToggle={() => setPanelOpen((v) => !v)}
             >
-              <form onSubmit={handleSubmitTlTicket} className="space-y-4">
+              <form onSubmit={(e) => void handleSubmitTlTicket(e)} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -736,11 +751,15 @@ export const TLPanel: React.FC<TLPanelProps> = ({
                 <div className="space-y-1.5">
                   <button
                     type="submit"
-                    disabled={!canSubmitTlTicket}
+                    disabled={!canSubmitTlTicket || submittingTicket}
                     className="w-full min-h-[48px] px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
                   >
-                    <PlusCircle className="w-4 h-4 shrink-0" />
-                    <span>Create RSA Ticket as TL</span>
+                    {submittingTicket ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <PlusCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{submittingTicket ? 'Creating Ticket...' : 'Create RSA Ticket as TL'}</span>
                   </button>
                   {!hasValidGps && (
                     <p className="text-xs font-medium text-amber-700 text-center">

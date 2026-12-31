@@ -9,6 +9,7 @@ import {
   Bike,
   UserCheck,
   Upload,
+  Loader2,
 } from 'lucide-react';
 import { AppDataset, GpsLocation, RiderProfile, RouteZone, RSATicket } from '../types';
 import { WhatsAppDispatchPanel } from './WhatsAppDispatchPanel';
@@ -30,12 +31,14 @@ interface RiderSosPortalProps {
       issueSummary: string;
     },
     isNewRider: boolean
-  ) => RSATicket;
+  ) => RSATicket | Promise<RSATicket>;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const RiderSosPortal: React.FC<RiderSosPortalProps> = ({
   dataset,
   onCreateSosTicket,
+  onNotify,
 }) => {
   const [mobile, setMobile] = useState('');
   const [newRiderName, setNewRiderName] = useState('');
@@ -50,6 +53,8 @@ export const RiderSosPortal: React.FC<RiderSosPortalProps> = ({
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | undefined>(undefined);
   const [optionalSectionOpen, setOptionalSectionOpen] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [lastCreatedTicketId, setLastCreatedTicketId] = useState<string | null>(null);
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(0, 10);
@@ -100,40 +105,55 @@ export const RiderSosPortal: React.FC<RiderSosPortalProps> = ({
     Boolean(finalBikeId) &&
     Boolean(batterySerialId.trim());
 
-  const handleSubmitSos = (e: React.FormEvent) => {
+  const handleSubmitSos = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmit || !gpsLocation) return;
+    if (!canSubmit || !gpsLocation || submitting) return;
 
-    const created = onCreateSosTicket(
-      {
-        riderMobile: cleanMobile,
-        riderName: finalName,
-        bikeId: finalBikeId,
-        batterySerialId: batterySerialId.trim().toUpperCase(),
-        zone: selectedZone,
-        gpsLocation,
-        videoFileName: videoFileName.trim(),
-        videoPreviewUrl,
-        issueSummary:
-          issueSummary.trim() || 'EV Roadside Breakdown reported via Revfin RSA Rider Portal',
-      },
-      !matchedProfile
-    );
+    setSubmitting(true);
+    setSubmitError(null);
+    setSubmittedNotice(null);
 
-    setLastCreatedTicketId(created.id);
-    setSubmittedNotice(
-      created.isAfter4PmQueued
+    try {
+      const created = await onCreateSosTicket(
+        {
+          riderMobile: cleanMobile,
+          riderName: finalName,
+          bikeId: finalBikeId,
+          batterySerialId: batterySerialId.trim().toUpperCase(),
+          zone: selectedZone,
+          gpsLocation,
+          videoFileName: videoFileName.trim(),
+          videoPreviewUrl,
+          issueSummary:
+            issueSummary.trim() || 'EV Roadside Breakdown reported via Revfin RSA Rider Portal',
+        },
+        !matchedProfile
+      );
+
+      setLastCreatedTicketId(created.id);
+      const notice = created.isAfter4PmQueued
         ? `SOS Ticket ${created.id} logged in Waiting List (#${
             created.waitingListPosition || 1
           }).`
-        : `SOS Ticket ${created.id} submitted for ${created.zone}. Assistance dispatch initiated.`
-    );
-    setBatterySerialId('');
-    setIssueSummary('');
-    setVideoFileName('');
-    setVideoPreviewUrl(undefined);
-    setGpsLocation(null);
-    setOptionalSectionOpen(false);
+        : `SOS Ticket ${created.id} submitted for ${created.zone}. Assistance dispatch initiated.`;
+      setSubmittedNotice(notice);
+      onNotify?.('success', notice);
+      setBatterySerialId('');
+      setIssueSummary('');
+      setVideoFileName('');
+      setVideoPreviewUrl(undefined);
+      setGpsLocation(null);
+      setOptionalSectionOpen(false);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not submit breakdown ticket. Please check your internet and retry.';
+      setSubmitError(msg);
+      onNotify?.('error', msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -150,7 +170,7 @@ export const RiderSosPortal: React.FC<RiderSosPortalProps> = ({
         </p>
       </div>
 
-      <form onSubmit={handleSubmitSos} className="space-y-4">
+      <form onSubmit={(e) => void handleSubmitSos(e)} className="space-y-4">
         {/* 1. Rider 10-Digit Mobile Number */}
         <div>
           <label
@@ -380,15 +400,28 @@ export const RiderSosPortal: React.FC<RiderSosPortalProps> = ({
           </div>
         )}
 
-        {/* Submit Button with Mandatory Real GPS Lock */}
+        {submitError && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2.5 text-xs font-semibold text-rose-900">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
+        {/* Submit Button with Mandatory Real GPS Lock + Double-Submit Protection */}
         <div className="space-y-2 pt-1">
           <button
             type="submit"
-            disabled={!canSubmit}
+            disabled={!canSubmit || submitting}
             className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-red-600 hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
           >
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>Submit Emergency Breakdown Ticket</span>
+            {submitting ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {submitting ? 'Submitting SOS Ticket...' : 'Submit Emergency Breakdown Ticket'}
+            </span>
           </button>
 
           {!hasValidGps && (

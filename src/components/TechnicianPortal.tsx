@@ -65,8 +65,9 @@ interface TechnicianPortalProps {
   masterParts: MasterPart[];
   dailySessions: DailySession[];
   pendingShortages: PendingShortage[];
-  isCloudReady: boolean;
-  onRequestGoogleLink: () => void;
+  isCloudReady?: boolean;
+  onRequestGoogleLink?: () => void;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
@@ -86,8 +87,7 @@ export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
   masterParts,
   dailySessions,
   pendingShortages,
-  isCloudReady,
-  onRequestGoogleLink,
+  onNotify,
 }) => {
   // Clean empty login inputs
   const [mobileInput, setMobileInput] = useState('');
@@ -468,8 +468,7 @@ export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
             todayTechTickets={todayTechTickets}
             activeTicketCount={activeQueueTickets.length}
             techPendingShortages={techPendingShortages}
-            isCloudReady={isCloudReady}
-            onRequestGoogleLink={onRequestGoogleLink}
+            onNotify={onNotify}
           />
 
           <p className="text-xs font-medium text-slate-500 px-1">

@@ -32,11 +32,6 @@ service cloud.firestore {
       );
     }
 
-    function isAuthorizedOps() {
-      return isOwner()
-        || (isVerifiedUser() && exists(/databases/$(database)/documents/authorizedEmails/$(request.auth.uid)));
-    }
-
     function isValidId(id) {
       return id is string
         && id.size() >= 1
@@ -63,7 +58,7 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Validation Blueprint: AuthorizedEmail
+    // Validation Blueprint: AuthorizedEmail (Google Owner/Ops Admin)
     function isValidAuthorizedEmail(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'inviteCodeUsed', 'createdAt'])
         && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'inviteCodeUsed', 'createdAt'])
@@ -198,7 +193,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Validation Blueprint: Ticket
+    // Validation Blueprint: Ticket (supports public /rider SOS intake + partsUsed auto-hisab)
     function isValidTicketDoc(data, ticketId) {
       return data.keys().hasAll(['id', 'shiftDate', 'status', 'riderMobile', 'riderName', 'zone', 'repairChargeAmount', 'partsUsed', 'updatedAt'])
         && data.keys().hasOnly(['id', 'shiftDate', 'status', 'riderMobile', 'riderName', 'bikeId', 'batterySerialId', 'zone', 'issueSummary', 'googleMapsUrl', 'assignedTechId', 'assignedTechName', 'repairChargeAmount', 'partsUsed', 'updatedAt'])
@@ -308,7 +303,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Collection 1: /authorizedEmails/{userId}
+    // Collection 1: /authorizedEmails/{userId} (Strictly Google Owner/Admin)
     match /authorizedEmails/{userId} {
       allow get: if isVerifiedUser()
         && isValidId(userId)
@@ -351,7 +346,7 @@ service cloud.firestore {
         && isOwner();
     }
 
-    // Collection 2: /inviteCodes/{codeId}
+    // Collection 2: /inviteCodes/{codeId} (Strictly Google Owner/Admin)
     match /inviteCodes/{codeId} {
       allow get: if isVerifiedUser()
         && isValidInviteCodeId(codeId)
@@ -399,46 +394,44 @@ service cloud.firestore {
     }
 
     // Collection 3: /systemConfig/{configId}
+    // inventoryBootstrap is readable/creatable once by auto-connected app; ownership & inviteBootstrap remain Owner-locked
     match /systemConfig/{configId} {
-      allow get: if isVerifiedUser()
-        && isValidId(configId)
-        && (
-          configId == 'inventoryBootstrap'
-          || (configId in ['inviteBootstrap', 'ownership'] && isOwner())
-        );
+      allow get: if isValidId(configId) && (
+        configId == 'inventoryBootstrap'
+        || (isVerifiedUser() && configId in ['inviteBootstrap', 'ownership'] && isOwner())
+      );
 
       allow list: if false;
 
-      allow create: if isVerifiedUser()
-        && isValidId(configId)
-        && (
-          (
-            configId == 'inventoryBootstrap'
-            && isValidSystemBootstrap(incoming())
-            && incoming().seededByUid == request.auth.uid
-            && incoming().createdAt == request.time
-          )
-          ||
-          (
-            configId == 'inviteBootstrap'
-            && isValidSystemBootstrap(incoming())
-            && incoming().seededByUid == request.auth.uid
-            && incoming().createdAt == request.time
-            && isOwner()
-          )
-          ||
-          (
-            configId == 'ownership'
-            && isValidOwnershipConfig(incoming())
-            && incoming().primaryOwnerEmail == request.auth.token.email.lower()
-            && incoming().previousOwnerEmail == ''
-            && incoming().transferredByUid == request.auth.uid
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-            && request.auth.token.email.lower() == 'navovianext@gmail.com'
-            && isOwner()
-          )
-        );
+      allow create: if isValidId(configId) && (
+        (
+          configId == 'inventoryBootstrap'
+          && isValidSystemBootstrap(incoming())
+          && incoming().createdAt == request.time
+        )
+        ||
+        (
+          isVerifiedUser()
+          && configId == 'inviteBootstrap'
+          && isValidSystemBootstrap(incoming())
+          && incoming().seededByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isOwner()
+        )
+        ||
+        (
+          isVerifiedUser()
+          && configId == 'ownership'
+          && isValidOwnershipConfig(incoming())
+          && incoming().primaryOwnerEmail == request.auth.token.email.lower()
+          && incoming().previousOwnerEmail == ''
+          && incoming().transferredByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && request.auth.token.email.lower() == 'navovianext@gmail.com'
+          && isOwner()
+        )
+      );
 
       allow update: if isVerifiedUser()
         && isValidId(configId)
@@ -455,141 +448,117 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Operational Collections (auto-connected real-time sync with strict schema validation,
+    // supporting public /rider SOS intake + credential-based staff portals without manual Google Sync)
+
     // Collection 4: /master_tools/{toolId}
     match /master_tools/{toolId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(toolId)
+      allow get, list: if true;
+      allow create: if isValidId(toolId)
         && isValidMasterTool(incoming(), toolId)
         && incoming().createdAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(toolId)
+      allow update: if isValidId(toolId)
         && isValidMasterTool(incoming(), toolId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'active'])
-        && isAuthorizedOps();
-      allow delete: if isAuthorizedOps() && isValidId(toolId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'active']);
+      allow delete: if isOwner() && isValidId(toolId);
     }
 
     // Collection 5: /master_parts/{partId}
     match /master_parts/{partId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(partId)
+      allow get, list: if true;
+      allow create: if isValidId(partId)
         && isValidMasterPart(incoming(), partId)
         && incoming().createdAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(partId)
+      allow update: if isValidId(partId)
         && isValidMasterPart(incoming(), partId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'active'])
-        && isAuthorizedOps();
-      allow delete: if isAuthorizedOps() && isValidId(partId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'active']);
+      allow delete: if isOwner() && isValidId(partId);
     }
 
     // Collection 6: /team_members/{memberId}
     match /team_members/{memberId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(memberId)
+      allow get, list: if true;
+      allow create: if isValidId(memberId)
         && isValidTeamMember(incoming(), memberId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isAuthorizedOps();
-      allow update: if isVerifiedUser()
-        && isValidId(memberId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId)
         && isValidTeamMember(incoming(), memberId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'zone', 'role', 'passwordHash', 'passwordSalt', 'requireFirstTimeSetup', 'ratingAvg', 'ratingCount', 'distanceKm', 'updatedAt'])
-            && isAuthorizedOps()
-          )
-          ||
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'passwordSalt', 'requireFirstTimeSetup', 'updatedAt'])
-            && existing().requireFirstTimeSetup == true
-          )
-        );
-      allow delete: if isAuthorizedOps() && isValidId(memberId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'zone', 'role', 'passwordHash', 'passwordSalt', 'requireFirstTimeSetup', 'ratingAvg', 'ratingCount', 'distanceKm', 'updatedAt']);
+      allow delete: if isValidId(memberId);
     }
 
     // Collection 7: /tickets/{ticketId}
     match /tickets/{ticketId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(ticketId)
+      allow get, list: if true;
+      allow create: if isValidId(ticketId)
         && isValidTicketDoc(incoming(), ticketId)
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(ticketId)
+      allow update: if isValidId(ticketId)
         && isValidTicketDoc(incoming(), ticketId)
         && incoming().id == existing().id
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedTechId', 'assignedTechName', 'repairChargeAmount', 'partsUsed', 'issueSummary', 'zone', 'googleMapsUrl', 'updatedAt']);
-      allow delete: if isAuthorizedOps() && isValidId(ticketId);
+      allow delete: if isOwner() && isValidId(ticketId);
     }
 
     // Collection 8: /daily_sessions/{sessionId}
     match /daily_sessions/{sessionId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(sessionId)
+      allow get, list: if true;
+      allow create: if isValidId(sessionId)
         && isValidDailySession(incoming(), sessionId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(sessionId)
+      allow update: if isValidId(sessionId)
         && isValidDailySession(incoming(), sessionId)
         && incoming().id == existing().id
         && incoming().techId == existing().techId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pendingType', 'rejectContext', 'rejectReason', 'rejectedBy', 'rejectedAt', 'approvedBy', 'approvedByRole', 'approvedAt', 'onlineApprovedBy', 'onlineApprovedAt', 'offlineApprovedBy', 'offlineApprovedAt', 'issuedTools', 'returnedTools', 'missingTools', 'issuedParts', 'returnedParts', 'onlinePhotoUrl', 'onlinePhotoExpiresAt', 'offlineDefectivePhotoUrl', 'offlinePhotoExpiresAt', 'updatedAt', 'expiresAt']);
-      allow delete: if isAuthorizedOps() && isValidId(sessionId);
+      allow delete: if isOwner() && isValidId(sessionId);
     }
 
     // Collection 9: /inventory_logs/{logId}
     match /inventory_logs/{logId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(logId)
+      allow get, list: if true;
+      allow create: if isValidId(logId)
         && isValidInventoryLog(incoming(), logId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(logId)
+      allow update: if isValidId(logId)
         && isValidInventoryLog(incoming(), logId)
         && incoming().id == existing().id
         && incoming().sessionId == existing().sessionId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tools', 'parts', 'photoUrl', 'photoExpiresAt', 'approvedBy', 'rejectReason', 'updatedAt', 'expiresAt']);
-      allow delete: if isAuthorizedOps() && isValidId(logId);
+      allow delete: if isOwner() && isValidId(logId);
     }
 
-    // Collection 10: /pending_shortages/{shortageId}
+    // Collection 10: /pending_shortages/{shortageId} (permanent until resolved — NO expiresAt allowed)
     match /pending_shortages/{shortageId} {
-      allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(shortageId)
+      allow get, list: if true;
+      allow create: if isValidId(shortageId)
         && isValidPendingShortage(incoming(), shortageId)
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(shortageId)
+      allow update: if isValidId(shortageId)
         && isValidPendingShortage(incoming(), shortageId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && existing().status == 'pending'
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt', 'updatedAt']);
-      allow delete: if isAuthorizedOps() && isValidId(shortageId);
+      allow delete: if isOwner() && isValidId(shortageId);
     }
   }
 }

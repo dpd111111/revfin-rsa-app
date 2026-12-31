@@ -54,6 +54,7 @@ import { RiderSosPortal } from './components/RiderSosPortal';
 import { OpsManagerPortal } from './components/OpsManagerPortal';
 import { FieldManagerPortal } from './components/FieldManagerPortal';
 import { TechnicianPortal } from './components/TechnicianPortal';
+import { ToastHost, ToastItem } from './components/ToastHost';
 import {
   formatPhoneWith91,
   notifyTechnicianAssigned,
@@ -114,13 +115,139 @@ export default function App() {
     Record<string, { partsUsed: UsedPartEntry[]; shiftDate?: string }>
   >({});
 
-  // Authentication Sessions for Field / TL / Tech portals
+  // Global Toast Notifications (success / error)
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(1);
+  const showToast = useCallback((type: 'success' | 'error', message: string) => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Authentication Sessions for Field / TL / Tech portals (restored from 30-day HTTP-only cookie)
   const [loggedInFieldManagerId, setLoggedInFieldManagerId] = useState<string | null>(null);
   const [loggedInTlId, setLoggedInTlId] = useState<string | null>(null);
   const [loggedInTechId, setLoggedInTechId] = useState<string | null>(null);
 
   const opsEmail = opsAuthorized && firebaseUser?.email ? firebaseUser.email.toLowerCase() : null;
-  const isCloudReady = Boolean(firebaseUser?.emailVerified);
+
+  // Helpers to persist / clear 30-day HTTP-only signed staff session cookies
+  const persistStaffSession = useCallback(
+    async (role: 'TECH' | 'FIELD_MANAGER' | 'TL', memberId: string) => {
+      try {
+        await fetch('/api/auth/staff-session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'RevfinRSA',
+          },
+          credentials: 'include',
+          body: JSON.stringify({ role, memberId }),
+        });
+      } catch {
+        // Non-blocking; state remains active for current tab
+      }
+    },
+    []
+  );
+
+  const clearStaffSession = useCallback(async (role: 'TECH' | 'FIELD_MANAGER' | 'TL') => {
+    try {
+      await fetch('/api/auth/staff-logout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RevfinRSA',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ role }),
+      });
+    } catch {
+      // Cleared in UI state
+    }
+  }, []);
+
+  const handleLoginTech = useCallback(
+    (techId: string) => {
+      setLoggedInTechId(techId);
+      void persistStaffSession('TECH', techId);
+    },
+    [persistStaffSession]
+  );
+
+  const handleLogoutTech = useCallback(() => {
+    setLoggedInTechId(null);
+    void clearStaffSession('TECH');
+    showToast('success', 'Signed out from Technician Portal.');
+  }, [clearStaffSession, showToast]);
+
+  const handleLoginFieldManager = useCallback(
+    (managerId: string) => {
+      setLoggedInFieldManagerId(managerId);
+      void persistStaffSession('FIELD_MANAGER', managerId);
+    },
+    [persistStaffSession]
+  );
+
+  const handleLogoutFieldManager = useCallback(() => {
+    setLoggedInFieldManagerId(null);
+    void clearStaffSession('FIELD_MANAGER');
+    showToast('success', 'Signed out from Field Manager Portal.');
+  }, [clearStaffSession, showToast]);
+
+  const handleLoginTl = useCallback(
+    (tlId: string) => {
+      setLoggedInTlId(tlId);
+      void persistStaffSession('TL', tlId);
+    },
+    [persistStaffSession]
+  );
+
+  const handleLogoutTl = useCallback(() => {
+    setLoggedInTlId(null);
+    void clearStaffSession('TL');
+    showToast('success', 'Signed out from Team Lead Desk.');
+  }, [clearStaffSession, showToast]);
+
+  // Restore persistent 30-day HTTP-only cookie sessions on mount
+  useEffect(() => {
+    let mounted = true;
+    const restoreSessions = async () => {
+      try {
+        const res = await fetch('/api/auth/sessions', {
+          credentials: 'include',
+        });
+        if (!res.ok || !mounted) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          ops?: { username: string; role: 'OPS_MANAGER_CREDENTIAL'; expiresAt: string } | null;
+          staff?: { techId?: string | null; fieldManagerId?: string | null; tlId?: string | null };
+        };
+        if (!mounted || !data.ok) return;
+        if (data.ops && data.ops.username) {
+          setManagerSession({
+            username: data.ops.username,
+            role: data.ops.role || 'OPS_MANAGER_CREDENTIAL',
+            expiresAt: data.ops.expiresAt || '',
+          });
+        }
+        if (data.staff?.techId) setLoggedInTechId(data.staff.techId);
+        if (data.staff?.fieldManagerId) setLoggedInFieldManagerId(data.staff.fieldManagerId);
+        if (data.staff?.tlId) setLoggedInTlId(data.staff.tlId);
+      } catch {
+        // Ignore transient offline error on session restore
+      }
+    };
+    void restoreSessions();
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // Listen to Firebase Auth state & verify Firestore authorization
   useEffect(() => {
@@ -211,19 +338,8 @@ export default function App() {
     setIsPrimaryOwner(check.isOwner);
   };
 
-  // Real-time Firestore cloud sync (7 collections) whenever a verified Google user is signed in
+  // Automatic real-time Firestore cloud sync (7 collections) on app load — NO manual Google Sync login required
   useEffect(() => {
-    if (!authReady || !firebaseUser?.emailVerified) {
-      setMasterTools([]);
-      setMasterParts([]);
-      setDailySessions([]);
-      setInventoryLogs([]);
-      setPendingShortages([]);
-      setCloudTicketMeta({});
-      cloudTicketMetaRef.current = {};
-      return;
-    }
-
     let active = true;
     void ensureInventoryCatalogSeeded();
 
@@ -277,14 +393,14 @@ export default function App() {
         unsub();
       }
     };
-  }, [authReady, firebaseUser]);
+  }, []);
 
   // Keep ref in sync for merging during Render API polls
   useEffect(() => {
     cloudTicketMetaRef.current = cloudTicketMeta;
   }, [cloudTicketMeta]);
 
-  // Backend-verified Manager Credential Login (secrets live ONLY in server process.env)
+  // Backend-verified Manager Credential Login -> sets 30-day HTTP-only signed session cookie
   const handleManagerCredentialLogin = async (
     username: string,
     password: string
@@ -292,7 +408,11 @@ export default function App() {
     try {
       const res = await fetch('/api/auth/manager-login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RevfinRSA',
+        },
+        credentials: 'include',
         body: JSON.stringify({ username, password }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -303,36 +423,41 @@ export default function App() {
         expiresAt?: string;
         message?: string;
       };
-      if (!res.ok || !data.ok || !data.token || !data.username) {
-        return {
-          ok: false,
-          message: data.message || 'Invalid credentials or server secrets not configured.',
-        };
+      if (!res.ok || !data.ok || !data.username) {
+        const msg = data.message || 'Invalid credentials or server secrets not configured.';
+        showToast('error', msg);
+        return { ok: false, message: msg };
       }
       setManagerSession({
-        token: data.token,
         username: data.username,
         role: data.role || 'OPS_MANAGER_CREDENTIAL',
         expiresAt: data.expiresAt || '',
       });
+      showToast('success', 'Signed in as Operations Manager.');
       return { ok: true, message: 'Signed in as Operations Manager.' };
     } catch {
-      return { ok: false, message: 'Network error contacting authentication server.' };
+      const msg = 'Network error contacting authentication server.';
+      showToast('error', msg);
+      return { ok: false, message: msg };
     }
   };
 
   const handleManagerCredentialLogout = async () => {
     const token = managerSession?.token;
     setManagerSession(null);
-    if (!token) return;
     try {
       await fetch('/api/auth/manager-logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          'X-Requested-With': 'RevfinRSA',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        credentials: 'include',
       });
     } catch {
       // Session already cleared locally
     }
+    showToast('success', 'Signed out from Operations Manager.');
   };
 
   // Real system clock check for After-4:00 PM sequential queue (no manual simulate toggle)
@@ -462,8 +587,8 @@ export default function App() {
     );
   };
 
-  // Shared Ticket Creation: saves to POST /api/tickets AND triggers POST /api/ticket/create
-  const createTicketWithQueueRules = (
+  // Shared Ticket Creation: persists to Firestore + Render API AND triggers WhatsApp dispatch
+  const createTicketWithQueueRules = async (
     ticketData: {
       riderMobile: string;
       riderName: string;
@@ -477,7 +602,7 @@ export default function App() {
     },
     raisedBy: TicketRaisedBy,
     raisedByLabel: string
-  ): RSATicket => {
+  ): Promise<RSATicket> => {
     const randomNum = Math.floor(1000 + Math.random() * 8999);
     const existingRiderProfile = dataset.riders[ticketData.riderMobile];
     const allotmentDays = existingRiderProfile?.vehicleAllotmentDays ?? 2;
@@ -546,12 +671,14 @@ export default function App() {
       };
     });
 
-    // 1) Persist ticket to shared backend: POST https://devi-rsa-api.onrender.com/api/tickets
-    // 2) Trigger automatic WhatsApp dispatch: POST https://devi-rsa-api.onrender.com/api/ticket/create
-    void (async () => {
-      await createTicketOnBackend(newTicket);
-      void syncTicketToFirestore(newTicket);
+    // 1) Immediately persist to Firestore cloud + shared Render API so all managers see it live
+    await Promise.allSettled([
+      syncTicketToFirestore(newTicket),
+      createTicketOnBackend(newTicket),
+    ]);
 
+    // 2) Trigger automatic WhatsApp dispatch in the background (non-blocking)
+    void (async () => {
       const waResult = await notifyTicketCreated({
         riderPhone: ticketData.riderMobile,
         ticketId: newTicket.id,
@@ -595,7 +722,7 @@ export default function App() {
   };
 
   // 1. RIDER SOS: Create Ticket
-  const handleCreateSosTicket = (
+  const handleCreateSosTicket = async (
     ticketData: {
       riderMobile: string;
       riderName: string;
@@ -608,12 +735,12 @@ export default function App() {
       issueSummary: string;
     },
     _isNewRider: boolean
-  ): RSATicket => {
+  ): Promise<RSATicket> => {
     return createTicketWithQueueRules(ticketData, 'RIDER', 'Rider');
   };
 
   // 1C. TL (Team Lead): Create Ticket on behalf of a rider
-  const handleCreateTicketAsTl = (
+  const handleCreateTicketAsTl = async (
     ticketData: {
       riderMobile: string;
       riderName: string;
@@ -625,12 +752,12 @@ export default function App() {
       issueSummary: string;
     },
     tl: TeamLead
-  ): RSATicket => {
+  ): Promise<RSATicket> => {
     return createTicketWithQueueRules(ticketData, 'TL', `TL (${tl.id})`);
   };
 
   // 1D. ON-FIELD MANAGER: Create Ticket on behalf of a rider
-  const handleCreateTicketAsManager = (
+  const handleCreateTicketAsManager = async (
     ticketData: {
       riderMobile: string;
       riderName: string;
@@ -642,7 +769,7 @@ export default function App() {
       issueSummary: string;
     },
     manager: OnFieldManager
-  ): RSATicket => {
+  ): Promise<RSATicket> => {
     return createTicketWithQueueRules(ticketData, 'MANAGER', `Manager (${manager.name})`);
   };
 
@@ -713,28 +840,17 @@ export default function App() {
       ...prev,
       teamLeads: [...prev.teamLeads, newTl],
     }));
-    if (isCloudReady) {
-      void saveTeamMemberToCloud({
-        id: cleanId,
-        role: 'TEAM_LEAD',
-        name: tl.name,
-        mobile: tl.mobile,
-        zone: tl.zone,
-        plainPassword: tl.password,
-        requireFirstTimeSetup: false,
-      });
-    } else if (tl.password) {
-      void hashPasswordWithSalt(tl.password).then(({ hash, salt }) => {
-        setDataset((prev) => ({
-          ...prev,
-          teamLeads: prev.teamLeads.map((item) =>
-            item.id === cleanId
-              ? { ...item, password: undefined, passwordHash: hash, passwordSalt: salt }
-              : item
-          ),
-        }));
-      });
-    }
+    void saveTeamMemberToCloud({
+      id: cleanId,
+      role: 'TEAM_LEAD',
+      name: tl.name,
+      mobile: tl.mobile,
+      zone: tl.zone,
+      plainPassword: tl.password,
+      requireFirstTimeSetup: false,
+    })
+      .then(() => showToast('success', `Team Lead ${tl.name} saved to cloud.`))
+      .catch(() => showToast('error', `Could not sync Team Lead ${tl.name} to cloud.`));
     return { ok: true, message: `Added Team Lead ${tl.name} (${cleanId}).` };
   };
 
@@ -743,11 +859,11 @@ export default function App() {
       ...prev,
       teamLeads: prev.teamLeads.filter((tl) => tl.id !== tlId),
     }));
-    if (isCloudReady) {
-      void deleteTeamMemberFromCloud(tlId);
-    }
+    void deleteTeamMemberFromCloud(tlId)
+      .then(() => showToast('success', 'Team Lead removed from cloud.'))
+      .catch(() => showToast('error', 'Failed to remove Team Lead from cloud.'));
     if (loggedInTlId === tlId) {
-      setLoggedInTlId(null);
+      handleLogoutTl();
     }
   };
 
@@ -762,17 +878,17 @@ export default function App() {
       ...prev,
       fieldManagers: [...prev.fieldManagers, newFm],
     }));
-    if (isCloudReady) {
-      void saveTeamMemberToCloud({
-        id: newId,
-        role: 'FIELD_MANAGER',
-        name: manager.name,
-        mobile: manager.mobile,
-        zone: manager.zone,
-        plainPassword: manager.password,
-        requireFirstTimeSetup: manager.requireFirstTimeSetup,
-      });
-    }
+    void saveTeamMemberToCloud({
+      id: newId,
+      role: 'FIELD_MANAGER',
+      name: manager.name,
+      mobile: manager.mobile,
+      zone: manager.zone,
+      plainPassword: manager.password,
+      requireFirstTimeSetup: manager.requireFirstTimeSetup,
+    })
+      .then(() => showToast('success', `Field Manager ${manager.name} saved to cloud.`))
+      .catch(() => showToast('error', `Could not sync Field Manager ${manager.name} to cloud.`));
   };
 
   const handleResetFieldManagerPassword = (managerId: string) => {
@@ -790,11 +906,11 @@ export default function App() {
           : fm
       ),
     }));
-    if (isCloudReady) {
-      void resetTeamMemberPasswordCloud(managerId);
-    }
+    void resetTeamMemberPasswordCloud(managerId)
+      .then(() => showToast('success', 'Password reset — first-time setup required on next login.'))
+      .catch(() => showToast('error', 'Failed to reset password in cloud.'));
     if (loggedInFieldManagerId === managerId) {
-      setLoggedInFieldManagerId(null);
+      handleLogoutFieldManager();
     }
   };
 
@@ -803,11 +919,11 @@ export default function App() {
       ...prev,
       fieldManagers: prev.fieldManagers.filter((fm) => fm.id !== managerId),
     }));
-    if (isCloudReady) {
-      void deleteTeamMemberFromCloud(managerId);
-    }
+    void deleteTeamMemberFromCloud(managerId)
+      .then(() => showToast('success', 'Field Manager removed from cloud.'))
+      .catch(() => showToast('error', 'Failed to remove Field Manager from cloud.'));
     if (loggedInFieldManagerId === managerId) {
-      setLoggedInFieldManagerId(null);
+      handleLogoutFieldManager();
     }
   };
 
@@ -828,20 +944,20 @@ export default function App() {
       ...prev,
       technicians: [...prev.technicians, newTech],
     }));
-    if (isCloudReady) {
-      void saveTeamMemberToCloud({
-        id: newId,
-        role: 'TECHNICIAN',
-        name: tech.name,
-        mobile: tech.mobile,
-        zone: tech.zone,
-        plainPassword: tech.password,
-        requireFirstTimeSetup: tech.requireFirstTimeSetup,
-        ratingAvg: 5.0,
-        ratingCount: 0,
-        distanceKm,
-      });
-    }
+    void saveTeamMemberToCloud({
+      id: newId,
+      role: 'TECHNICIAN',
+      name: tech.name,
+      mobile: tech.mobile,
+      zone: tech.zone,
+      plainPassword: tech.password,
+      requireFirstTimeSetup: tech.requireFirstTimeSetup,
+      ratingAvg: 5.0,
+      ratingCount: 0,
+      distanceKm,
+    })
+      .then(() => showToast('success', `Technician ${tech.name} saved to cloud.`))
+      .catch(() => showToast('error', `Could not sync Technician ${tech.name} to cloud.`));
   };
 
   const handleResetTechnicianPassword = (techId: string) => {
@@ -859,11 +975,11 @@ export default function App() {
           : t
       ),
     }));
-    if (isCloudReady) {
-      void resetTeamMemberPasswordCloud(techId);
-    }
+    void resetTeamMemberPasswordCloud(techId)
+      .then(() => showToast('success', 'Password reset — first-time setup required on next login.'))
+      .catch(() => showToast('error', 'Failed to reset password in cloud.'));
     if (loggedInTechId === techId) {
-      setLoggedInTechId(null);
+      handleLogoutTech();
     }
   };
 
@@ -872,11 +988,11 @@ export default function App() {
       ...prev,
       technicians: prev.technicians.filter((t) => t.id !== techId),
     }));
-    if (isCloudReady) {
-      void deleteTeamMemberFromCloud(techId);
-    }
+    void deleteTeamMemberFromCloud(techId)
+      .then(() => showToast('success', 'Technician removed from cloud.'))
+      .catch(() => showToast('error', 'Failed to remove Technician from cloud.'));
     if (loggedInTechId === techId) {
-      setLoggedInTechId(null);
+      handleLogoutTech();
     }
   };
 
@@ -968,9 +1084,9 @@ export default function App() {
         ),
       }));
     });
-    if (isCloudReady) {
-      void updateTeamMemberPassword(managerId, newPassword);
-    }
+    void updateTeamMemberPassword(managerId, newPassword)
+      .then(() => showToast('success', 'Password saved securely to cloud.'))
+      .catch(() => showToast('error', 'Failed to save password to cloud.'));
   };
 
   const handleVerifyBatteryFaultySwap = (ticketId: string, manager: OnFieldManager) => {
@@ -1075,9 +1191,9 @@ export default function App() {
         ),
       }));
     });
-    if (isCloudReady) {
-      void updateTeamMemberPassword(techId, newPassword);
-    }
+    void updateTeamMemberPassword(techId, newPassword)
+      .then(() => showToast('success', 'Password saved securely to cloud.'))
+      .catch(() => showToast('error', 'Failed to save password to cloud.'));
   };
 
   const handleStartTicketSelectEta = (ticketId: string, etaMinutes: 15 | 30 | 45) => {
@@ -1258,8 +1374,10 @@ export default function App() {
           <RiderSosPortal
             dataset={dataset}
             onCreateSosTicket={handleCreateSosTicket}
+            onNotify={showToast}
           />
         </main>
+        <ToastHost toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
   }
@@ -1336,8 +1454,8 @@ export default function App() {
             onManualOverrideAssign={handleManualOverrideAssign}
             getTechActiveCount={(id) => getTechActiveCount(id)}
             loggedInTlId={loggedInTlId}
-            onLoginTl={(id) => setLoggedInTlId(id)}
-            onLogoutTl={() => setLoggedInTlId(null)}
+            onLoginTl={handleLoginTl}
+            onLogoutTl={handleLogoutTl}
             onCreateTicketAsTl={handleCreateTicketAsTl}
             onTlTicketDecision={handleTlTicketDecision}
             managerSession={managerSession}
@@ -1347,7 +1465,7 @@ export default function App() {
             masterParts={masterParts}
             dailySessions={dailySessions}
             pendingShortages={pendingShortages}
-            isCloudReady={isCloudReady}
+            onNotify={showToast}
           />
         )}
 
@@ -1355,15 +1473,15 @@ export default function App() {
           <FieldManagerPortal
             dataset={dataset}
             loggedInFieldManagerId={loggedInFieldManagerId}
-            onLoginFieldManager={(id) => setLoggedInFieldManagerId(id)}
-            onLogoutFieldManager={() => setLoggedInFieldManagerId(null)}
+            onLoginFieldManager={handleLoginFieldManager}
+            onLogoutFieldManager={handleLogoutFieldManager}
             onCompleteFirstTimePassword={handleFieldManagerFirstTimePassword}
             onVerifyBatteryFaultySwap={handleVerifyBatteryFaultySwap}
             onVerifyBatteryOkAutoAssign={handleVerifyBatteryOkAutoAssign}
             getTechActiveCount={(id) => getTechActiveCount(id)}
             loggedInTlId={loggedInTlId}
-            onLoginTl={(id) => setLoggedInTlId(id)}
-            onLogoutTl={() => setLoggedInTlId(null)}
+            onLoginTl={handleLoginTl}
+            onLogoutTl={handleLogoutTl}
             onCreateTicketAsTl={handleCreateTicketAsTl}
             onCreateTicketAsManager={handleCreateTicketAsManager}
             onTlTicketDecision={handleTlTicketDecision}
@@ -1371,8 +1489,7 @@ export default function App() {
             masterParts={masterParts}
             dailySessions={dailySessions}
             pendingShortages={pendingShortages}
-            isCloudReady={isCloudReady}
-            onRequestGoogleLink={() => void handleGoogleSignIn()}
+            onNotify={showToast}
           />
         )}
 
@@ -1380,8 +1497,8 @@ export default function App() {
           <TechnicianPortal
             dataset={dataset}
             loggedInTechId={loggedInTechId}
-            onLoginTech={(id) => setLoggedInTechId(id)}
-            onLogoutTech={() => setLoggedInTechId(null)}
+            onLoginTech={handleLoginTech}
+            onLogoutTech={handleLogoutTech}
             onCompleteFirstTimePassword={handleTechFirstTimePassword}
             onStartTicketSelectEta={handleStartTicketSelectEta}
             onStartWork={handleStartWork}
@@ -1394,8 +1511,7 @@ export default function App() {
             masterParts={masterParts}
             dailySessions={dailySessions}
             pendingShortages={pendingShortages}
-            isCloudReady={isCloudReady}
-            onRequestGoogleLink={() => void handleGoogleSignIn()}
+            onNotify={showToast}
           />
         )}
       </main>
@@ -1479,6 +1595,7 @@ export default function App() {
         onAcceptLiveTerms={() => setIsGovernanceModalOpen(false)}
         isOpsAuthenticated={Boolean(opsEmail || managerSession)}
       />
+      <ToastHost toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

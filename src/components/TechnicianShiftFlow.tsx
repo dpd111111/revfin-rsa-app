@@ -45,8 +45,9 @@ interface TechnicianShiftFlowProps {
   todayTechTickets: RSATicket[];
   activeTicketCount: number;
   techPendingShortages: PendingShortage[];
-  isCloudReady: boolean;
-  onRequestGoogleLink: () => void;
+  isCloudReady?: boolean;
+  onRequestGoogleLink?: () => void;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 type FlowMode = 'IDLE' | 'ONLINE_STEP_1' | 'ONLINE_STEP_2' | 'OFFLINE_RETURN';
@@ -59,8 +60,7 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
   todayTechTickets,
   activeTicketCount,
   techPendingShortages,
-  isCloudReady,
-  onRequestGoogleLink,
+  onNotify,
 }) => {
   const ist = useIstClock(30_000);
   const [flowMode, setFlowMode] = useState<FlowMode>('IDLE');
@@ -101,13 +101,11 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
 
   const hasActiveTicket = activeTicketCount > 0;
   const canClickGoOnline =
-    isCloudReady &&
     ist.canGoOnline &&
     (currentStatus === 'OFFLINE' ||
       (currentStatus === 'REJECTED' && todaySession?.rejectContext === 'ONLINE'));
 
   const canClickGoOffline =
-    isCloudReady &&
     ist.canGoOfflineByTime &&
     !hasActiveTicket &&
     (currentStatus === 'ONLINE' ||
@@ -192,6 +190,11 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
         setNewToolInput('');
       }
       setFeedback(res);
+      onNotify?.(res.ok ? 'success' : 'error', res.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save tool.';
+      setFeedback({ ok: false, message: msg });
+      onNotify?.('error', msg);
     } finally {
       setAddingTool(false);
     }
@@ -254,10 +257,13 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
       });
 
       setFlowMode('IDLE');
-      setFeedback({
-        ok: true,
-        message: 'Go Online request sent to both On-Field Manager & Operation Manager.',
-      });
+      const msg = 'Go Online request sent to both On-Field Manager & Operation Manager.';
+      setFeedback({ ok: true, message: msg });
+      onNotify?.('success', msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to submit Go Online request.';
+      setFeedback({ ok: false, message: msg });
+      onNotify?.('error', msg);
     } finally {
       setSubmitting(false);
     }
@@ -354,10 +360,13 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
       });
 
       setFlowMode('IDLE');
-      setFeedback({
-        ok: true,
-        message: 'Go Offline return & auto-hisab sent for manager approval.',
-      });
+      const msg = 'Go Offline return & auto-hisab sent for manager approval.';
+      setFeedback({ ok: true, message: msg });
+      onNotify?.('success', msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to submit Go Offline return.';
+      setFeedback({ ok: false, message: msg });
+      onNotify?.('error', msg);
     } finally {
       setSubmitting(false);
     }
@@ -405,24 +414,6 @@ export const TechnicianShiftFlow: React.FC<TechnicianShiftFlowProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Cloud Sync Prompt if browser hasn't linked Google Auth */}
-      {!isCloudReady && (
-        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-          <div className="flex items-start gap-2 text-amber-950">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-            <span>
-              Link your Google account once to enable real-time Firestore sync for Go Online / Go Offline verification, tools, and parts.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onRequestGoogleLink}
-            className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold whitespace-nowrap shrink-0"
-          >
-            Connect Google Sync
-          </button>
-        </div>
-      )}
 
       {/* SHIFT STATUS BANNER */}
       <div className={`rounded-2xl border p-4 space-y-3 ${meta.bg} ${meta.border}`}>

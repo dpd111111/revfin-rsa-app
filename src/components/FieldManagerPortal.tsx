@@ -23,6 +23,7 @@ import {
   ClipboardCheck,
   ShieldAlert,
   Package,
+  Loader2,
 } from 'lucide-react';
 import {
   AppDataset,
@@ -82,7 +83,7 @@ interface FieldManagerPortalProps {
       issueSummary: string;
     },
     tl: TeamLead
-  ) => RSATicket;
+  ) => RSATicket | Promise<RSATicket>;
   onCreateTicketAsManager: (
     ticketData: {
       riderMobile: string;
@@ -95,7 +96,7 @@ interface FieldManagerPortalProps {
       issueSummary: string;
     },
     manager: OnFieldManager
-  ) => RSATicket;
+  ) => RSATicket | Promise<RSATicket>;
   onTlTicketDecision?: (
     ticketId: string,
     decision: 'APPROVED' | 'REJECTED',
@@ -105,8 +106,9 @@ interface FieldManagerPortalProps {
   masterParts: MasterPart[];
   dailySessions: DailySession[];
   pendingShortages: PendingShortage[];
-  isCloudReady: boolean;
-  onRequestGoogleLink: () => void;
+  isCloudReady?: boolean;
+  onRequestGoogleLink?: () => void;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
 }
 
 export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
@@ -128,8 +130,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
   masterParts,
   dailySessions,
   pendingShortages,
-  isCloudReady,
-  onRequestGoogleLink,
+  onNotify,
 }) => {
   const ist = useIstClock(30_000);
   const [verifyingAuth, setVerifyingAuth] = useState(false);
@@ -156,6 +157,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
   const [mgrBatteryId, setMgrBatteryId] = useState('');
   const [mgrIssue, setMgrIssue] = useState('');
   const [mgrGpsLocation, setMgrGpsLocation] = useState<GpsLocation | null>(null);
+  const [mgrSubmitting, setMgrSubmitting] = useState(false);
 
   const toggleTicket = (id: string) =>
     setExpandedTickets((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -252,6 +254,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
           onLogoutTl={onLogoutTl}
           onCreateTicketAsTl={onCreateTicketAsTl}
           onTlTicketDecision={onTlTicketDecision}
+          onNotify={onNotify}
         />
       </div>
     );
@@ -384,38 +387,46 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
     Boolean(mgrIssue.trim()) &&
     mgrHasValidGps;
 
-  const handleManagerCreateTicket = (e: React.FormEvent) => {
+  const handleManagerCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     const digits = mgrRiderMobile.replace(/\D/g, '').slice(0, 10);
-    if (!canMgrSubmit || !mgrGpsLocation) return;
+    if (!canMgrSubmit || !mgrGpsLocation || mgrSubmitting) return;
 
-    const created = onCreateTicketAsManager(
-      {
-        riderMobile: digits,
-        riderName: mgrRiderName.trim() || dataset.riders[digits]?.name || 'Rider',
-        bikeId:
-          mgrBikeId.trim().toUpperCase() || dataset.riders[digits]?.bikeId || 'EV-BIKE',
-        batterySerialId: mgrBatteryId.trim().toUpperCase(),
-        zone: mgrZone,
-        gpsLocation: mgrGpsLocation,
-        videoFileName: '',
-        issueSummary: mgrIssue.trim() || 'Ticket logged by On-Field Manager',
-      },
-      currentManager
-    );
+    setMgrSubmitting(true);
+    try {
+      const created = await onCreateTicketAsManager(
+        {
+          riderMobile: digits,
+          riderName: mgrRiderName.trim() || dataset.riders[digits]?.name || 'Rider',
+          bikeId:
+            mgrBikeId.trim().toUpperCase() || dataset.riders[digits]?.bikeId || 'EV-BIKE',
+          batterySerialId: mgrBatteryId.trim().toUpperCase(),
+          zone: mgrZone,
+          gpsLocation: mgrGpsLocation,
+          videoFileName: '',
+          issueSummary: mgrIssue.trim() || 'Ticket logged by On-Field Manager',
+        },
+        currentManager
+      );
 
-    setDispatchFeedback(
-      created.isAfter4PmQueued
+      const msg = created.isAfter4PmQueued
         ? `Ticket ${created.id} created (Waiting List #${created.waitingListPosition || 1}).`
-        : `Ticket ${created.id} created and synced live.`
-    );
-    setMgrRiderMobile('');
-    setMgrRiderName('');
-    setMgrBikeId('');
-    setMgrBatteryId('');
-    setMgrIssue('');
-    setMgrGpsLocation(null);
-    setActiveSection('PENDING');
+        : `Ticket ${created.id} created and synced live.`;
+      setDispatchFeedback(msg);
+      onNotify?.('success', msg);
+      setMgrRiderMobile('');
+      setMgrRiderName('');
+      setMgrBikeId('');
+      setMgrBatteryId('');
+      setMgrIssue('');
+      setMgrGpsLocation(null);
+      setActiveSection('PENDING');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to create ticket. Please retry.';
+      onNotify?.('error', msg);
+    } finally {
+      setMgrSubmitting(false);
+    }
   };
 
   const pendingVerificationTickets = dataset.tickets.filter(
@@ -469,22 +480,6 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
           <span>Sign Out</span>
         </button>
       </div>
-
-      {!isCloudReady && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>Connect Google Sync for real-time shift approvals, tools, and shortage alerts.</span>
-          </div>
-          <button
-            type="button"
-            onClick={onRequestGoogleLink}
-            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0"
-          >
-            Connect Google Sync
-          </button>
-        </div>
-      )}
 
       {dispatchFeedback && (
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs font-medium text-emerald-950">
@@ -939,10 +934,13 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
                 <div className="space-y-1.5">
                   <button
                     type="submit"
-                    disabled={!canMgrSubmit}
-                    className="w-full min-h-[48px] rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
+                    disabled={!canMgrSubmit || mgrSubmitting}
+                    className="w-full min-h-[48px] rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                   >
-                    Create Ticket &amp; Dispatch Automatically
+                    {mgrSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                    <span>
+                      {mgrSubmitting ? 'Creating Ticket...' : 'Create Ticket & Dispatch Automatically'}
+                    </span>
                   </button>
                   {!mgrHasValidGps && (
                     <p className="text-xs font-medium text-amber-700 text-center">
@@ -1005,7 +1003,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
               pendingShortages={pendingShortages}
               managerName={currentManager.name}
               managerRole="On-Field Manager"
-              isCloudReady={isCloudReady}
+              onNotify={onNotify}
             />
           )}
 
@@ -1014,7 +1012,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
             <PendingShortagesPanel
               shortages={pendingShortages}
               managerName={currentManager.name}
-              isCloudReady={isCloudReady}
+              onNotify={onNotify}
             />
           )}
 
@@ -1025,7 +1023,7 @@ export const FieldManagerPortal: React.FC<FieldManagerPortalProps> = ({
               parts={masterParts}
               actorName={currentManager.name}
               actorRole="FIELD_MANAGER"
-              isCloudReady={isCloudReady}
+              onNotify={onNotify}
             />
           )}
         </div>

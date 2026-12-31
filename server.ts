@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'crypto';
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -17,7 +18,11 @@ const SESSION_SECRET =
     ? process.env.SESSION_SECRET.trim()
     : crypto.randomBytes(32).toString('hex');
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60;
+
+const OPS_COOKIE_NAME = 'revfin_ops_session';
+const STAFF_COOKIE_NAME = 'revfin_staff_session';
 
 const ALLOWED_SHEET_NAMES = new Set([
   'tickets',
@@ -35,7 +40,7 @@ const ALLOWED_SHEETS_HOSTS = new Set([
 // Simple in-memory sliding-window rate limiter for manager login
 const loginAttempts = new Map<string, number[]>();
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
-const LOGIN_MAX_ATTEMPTS = 10;
+const LOGIN_MAX_ATTEMPTS = 12;
 
 function checkLoginRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -58,13 +63,23 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 interface ManagerTokenPayload {
+  kind: 'OPS';
   sub: string;
   role: 'OPS_MANAGER_CREDENTIAL';
   iat: number;
   exp: number;
 }
 
-function signSessionToken(payload: ManagerTokenPayload): string {
+interface StaffSessionPayload {
+  kind: 'STAFF';
+  techId?: string;
+  fieldManagerId?: string;
+  tlId?: string;
+  iat: number;
+  exp: number;
+}
+
+function signPayload(payload: ManagerTokenPayload | StaffSessionPayload): string {
   const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
     .createHmac('sha256', SESSION_SECRET)
@@ -73,7 +88,10 @@ function signSessionToken(payload: ManagerTokenPayload): string {
   return `${body}.${sig}`;
 }
 
-function verifySessionToken(token: string): ManagerTokenPayload | null {
+function verifySignedCookie<T extends { exp: number }>(
+  token: string | undefined | null,
+  expectedKind: 'OPS' | 'STAFF'
+): T | null {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -90,19 +108,76 @@ function verifySessionToken(token: string): ManagerTokenPayload | null {
   try {
     const parsed = JSON.parse(
       Buffer.from(body, 'base64url').toString('utf8')
-    ) as ManagerTokenPayload;
-    if (
-      !parsed ||
-      typeof parsed.sub !== 'string' ||
-      parsed.role !== 'OPS_MANAGER_CREDENTIAL' ||
-      typeof parsed.exp !== 'number'
-    ) {
+    ) as T & { kind?: string };
+    if (!parsed || parsed.kind !== expectedKind || typeof parsed.exp !== 'number') {
       return null;
     }
     if (Date.now() > parsed.exp) return null;
     return parsed;
   } catch {
     return null;
+  }
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const result: Record<string, string> = {};
+  if (!raw) return result;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+function buildSessionCookie(req: Request, name: string, value: string, maxAgeSeconds: number): string {
+  const encoded = encodeURIComponent(value);
+  const base = `${name}=${encoded}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly`;
+  if (isHttpsRequest(req)) {
+    return `${base}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
+}
+
+function appendSetCookie(res: Response, cookieValue: string): void {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', [cookieValue]);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieValue]);
+  } else {
+    res.setHeader('Set-Cookie', [String(existing), cookieValue]);
+  }
+}
+
+function validateCsrfRequest(req: Request): boolean {
+  const xrw = String(req.headers['x-requested-with'] || '');
+  if (xrw === 'RevfinRSA') return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const host = String(req.headers.host || '').trim().toLowerCase();
+    return originHost === forwardedHost || originHost === host;
+  } catch {
+    return false;
   }
 }
 
@@ -121,6 +196,13 @@ function validateWebhookUrl(rawUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+function sanitizeId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().slice(0, 128);
+  if (!clean || !/^[a-zA-Z0-9_-]+$/.test(clean)) return undefined;
+  return clean;
 }
 
 async function createServer() {
@@ -148,8 +230,44 @@ async function createServer() {
     });
   });
 
-  // 1. Secure Backend Manager Credential Login (Zero hardcoded creds in source)
+  // 0. Restore persistent 30-day HTTP-only cookie sessions (Ops + Staff)
+  app.get('/api/auth/sessions', (req: Request, res: Response) => {
+    const cookies = parseCookies(req);
+    const opsPayload = verifySignedCookie<ManagerTokenPayload>(
+      cookies[OPS_COOKIE_NAME],
+      'OPS'
+    );
+    const staffPayload = verifySignedCookie<StaffSessionPayload>(
+      cookies[STAFF_COOKIE_NAME],
+      'STAFF'
+    );
+
+    res.json({
+      ok: true,
+      ops: opsPayload
+        ? {
+            username: opsPayload.sub,
+            role: opsPayload.role,
+            expiresAt: new Date(opsPayload.exp).toISOString(),
+          }
+        : null,
+      staff: staffPayload
+        ? {
+            techId: staffPayload.techId || null,
+            fieldManagerId: staffPayload.fieldManagerId || null,
+            tlId: staffPayload.tlId || null,
+          }
+        : { techId: null, fieldManagerId: null, tlId: null },
+    });
+  });
+
+  // 1. Secure Backend Manager Credential Login -> sets 30-day HTTP-only signed cookie
   app.post('/api/auth/manager-login', (req: Request, res: Response) => {
+    if (!validateCsrfRequest(req)) {
+      res.status(403).json({ ok: false, message: 'Forbidden origin.' });
+      return;
+    }
+
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (!checkLoginRateLimit(clientIp)) {
       res.status(429).json({
@@ -167,7 +285,7 @@ async function createServer() {
         ok: false,
         configured: false,
         message:
-          'Manager credential login is not configured yet. Set MANAGER_USERNAME and MANAGER_PASSWORD in Settings → Secrets, or sign in with Google.',
+          'Manager login credentials are not configured on the server yet. Please set MANAGER_USERNAME and MANAGER_PASSWORD in Settings → Secrets.',
       });
       return;
     }
@@ -195,13 +313,19 @@ async function createServer() {
     }
 
     const now = Date.now();
-    const exp = now + SESSION_TTL_MS;
-    const token = signSessionToken({
+    const exp = now + THIRTY_DAYS_MS;
+    const token = signPayload({
+      kind: 'OPS',
       sub: expectedUser,
       role: 'OPS_MANAGER_CREDENTIAL',
       iat: now,
       exp,
     });
+
+    appendSetCookie(
+      res,
+      buildSessionCookie(req, OPS_COOKIE_NAME, token, THIRTY_DAYS_SECONDS)
+    );
 
     res.json({
       ok: true,
@@ -212,10 +336,11 @@ async function createServer() {
     });
   });
 
-  // 2. Verify active Manager Credential Bearer token
+  // 2. Verify active Manager session (cookie OR Bearer header)
   app.get('/api/auth/manager-session', (req: Request, res: Response) => {
-    const token = getBearerToken(req);
-    const payload = token ? verifySessionToken(token) : null;
+    const cookies = parseCookies(req);
+    const rawToken = cookies[OPS_COOKIE_NAME] || getBearerToken(req);
+    const payload = verifySignedCookie<ManagerTokenPayload>(rawToken, 'OPS');
     if (!payload) {
       res.status(401).json({ ok: false, authenticated: false });
       return;
@@ -229,12 +354,102 @@ async function createServer() {
     });
   });
 
-  // 3. Logout acknowledgement (stateless Bearer token cleared from JS memory)
-  app.post('/api/auth/manager-logout', (_req: Request, res: Response) => {
+  // 3. Explicit Operations Manager Logout -> clears 30-day HTTP-only cookie
+  app.post('/api/auth/manager-logout', (req: Request, res: Response) => {
+    if (!validateCsrfRequest(req)) {
+      res.status(403).json({ ok: false, message: 'Forbidden origin.' });
+      return;
+    }
+    appendSetCookie(res, buildSessionCookie(req, OPS_COOKIE_NAME, '', 0));
     res.json({ ok: true });
   });
 
-  // 4. Google Sheets Live Sync Proxy (reads SHEET_WEBHOOK_URL from server env)
+  // 4. Persist Staff Login (Technician / On-Field Manager / TL) in 30-day HTTP-only signed cookie
+  app.post('/api/auth/staff-session', (req: Request, res: Response) => {
+    if (!validateCsrfRequest(req)) {
+      res.status(403).json({ ok: false, message: 'Forbidden origin.' });
+      return;
+    }
+
+    const role = typeof req.body?.role === 'string' ? req.body.role : '';
+    const memberId = sanitizeId(req.body?.memberId);
+    if (!memberId || !['TECH', 'FIELD_MANAGER', 'TL'].includes(role)) {
+      res.status(400).json({ ok: false, message: 'Invalid staff session payload.' });
+      return;
+    }
+
+    const cookies = parseCookies(req);
+    const existing = verifySignedCookie<StaffSessionPayload>(
+      cookies[STAFF_COOKIE_NAME],
+      'STAFF'
+    );
+    const now = Date.now();
+    const exp = now + THIRTY_DAYS_MS;
+
+    const updated: StaffSessionPayload = {
+      kind: 'STAFF',
+      techId: role === 'TECH' ? memberId : existing?.techId,
+      fieldManagerId: role === 'FIELD_MANAGER' ? memberId : existing?.fieldManagerId,
+      tlId: role === 'TL' ? memberId : existing?.tlId,
+      iat: now,
+      exp,
+    };
+
+    const token = signPayload(updated);
+    appendSetCookie(
+      res,
+      buildSessionCookie(req, STAFF_COOKIE_NAME, token, THIRTY_DAYS_SECONDS)
+    );
+
+    res.json({ ok: true });
+  });
+
+  // 5. Explicit Staff Logout (clears a specific role or all staff roles)
+  app.post('/api/auth/staff-logout', (req: Request, res: Response) => {
+    if (!validateCsrfRequest(req)) {
+      res.status(403).json({ ok: false, message: 'Forbidden origin.' });
+      return;
+    }
+
+    const role = typeof req.body?.role === 'string' ? req.body.role : 'ALL';
+    if (role === 'ALL') {
+      appendSetCookie(res, buildSessionCookie(req, STAFF_COOKIE_NAME, '', 0));
+      res.json({ ok: true });
+      return;
+    }
+
+    const cookies = parseCookies(req);
+    const existing = verifySignedCookie<StaffSessionPayload>(
+      cookies[STAFF_COOKIE_NAME],
+      'STAFF'
+    );
+    if (!existing) {
+      res.json({ ok: true });
+      return;
+    }
+
+    const next: StaffSessionPayload = {
+      kind: 'STAFF',
+      techId: role === 'TECH' ? undefined : existing.techId,
+      fieldManagerId: role === 'FIELD_MANAGER' ? undefined : existing.fieldManagerId,
+      tlId: role === 'TL' ? undefined : existing.tlId,
+      iat: Date.now(),
+      exp: existing.exp,
+    };
+
+    if (!next.techId && !next.fieldManagerId && !next.tlId) {
+      appendSetCookie(res, buildSessionCookie(req, STAFF_COOKIE_NAME, '', 0));
+    } else {
+      appendSetCookie(
+        res,
+        buildSessionCookie(req, STAFF_COOKIE_NAME, signPayload(next), THIRTY_DAYS_SECONDS)
+      );
+    }
+
+    res.json({ ok: true });
+  });
+
+  // 6. Silent Google Sheets Background Backup Proxy (reads SHEET_WEBHOOK_URL from server env)
   app.post('/api/sheets/sync', async (req: Request, res: Response) => {
     const rawSheetName = typeof req.body?.sheetName === 'string' ? req.body.sheetName.trim() : '';
     if (!ALLOWED_SHEET_NAMES.has(rawSheetName)) {
@@ -250,20 +465,13 @@ async function createServer() {
 
     const rawWebhookUrl = process.env.SHEET_WEBHOOK_URL?.trim() || '';
     if (!rawWebhookUrl) {
-      res.json({
-        ok: false,
-        skipped: true,
-        reason: 'SHEET_WEBHOOK_URL is not configured on the server.',
-      });
+      res.json({ ok: false, skipped: true });
       return;
     }
 
     const validatedUrl = validateWebhookUrl(rawWebhookUrl);
     if (!validatedUrl) {
-      res.status(400).json({
-        ok: false,
-        message: 'Configured SHEET_WEBHOOK_URL must be a valid Google Apps Script HTTPS URL.',
-      });
+      res.json({ ok: false, skipped: true });
       return;
     }
 
@@ -286,30 +494,35 @@ async function createServer() {
         ok: response.ok,
         status: response.status,
       });
-    } catch (error) {
-      res.json({
-        ok: false,
-        skipped: true,
-        reason: error instanceof Error ? error.message : 'Sheets webhook request failed.',
-      });
+    } catch {
+      res.json({ ok: false, skipped: true });
     }
   });
 
   // Mount Vite middleware in dev OR static dist in production
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndex = path.join(distPath, 'index.html');
+  let mountedVite = false;
+
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+      mountedVite = true;
+    } catch (err) {
+      console.warn('Vite dev middleware unavailable, falling back to static dist:', err);
+    }
+  }
+
+  if (!mountedVite) {
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
-      const indexFile = path.join(distPath, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
+      if (fs.existsSync(distIndex)) {
+        res.sendFile(distIndex);
       } else {
         res.status(404).send('Build output not found.');
       }
@@ -321,4 +534,7 @@ async function createServer() {
   });
 }
 
-void createServer();
+createServer().catch((err) => {
+  console.error('Failed to start Revfin RSA server:', err);
+  process.exit(1);
+});
